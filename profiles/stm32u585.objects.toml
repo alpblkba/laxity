@@ -4,7 +4,7 @@
 # declared and not in this image: laxity_arena_s1, qos_stress_nodes
 schema_version = 1
 platform = "stm32u585"
-image_sha256 = "0e3da8a7a32d79b98d7a5157a6ebc3c39fdb32f5a449ee2258e357afdf53341c"
+image_sha256 = "0b78c30aa94b890080537f1ac45f8b7dd34fd7dc15ab78d68944aa252401b50a"
 
 [[object]]
 name = "laxity_arena_span"

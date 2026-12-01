@@ -261,7 +261,9 @@ fn a_symbol_declared_a_reservation_is_the_container_and_not_the_object() {
     // the arena declares no region, so its place is chosen at run time and there is no one placement cost for it.
     assert!(text.contains("placed at run time, so not in the total"));
     assert!(text.contains("the declaration says the object is 2944 B"));
-    assert!(text.contains("arena x gpdma1.data, measured and not in the total above"));
+    assert!(
+        text.contains("arena x gpdma1.data, measured, this platform, and not in the total above")
+    );
     let cost = text.split("\ncost\n").nth(1).unwrap();
     assert!(
         !cost.contains("arena x"),
@@ -783,7 +785,7 @@ fn the_deadline_block_carries_the_count_of_terms_the_percentage_cannot_show() {
     assert!(flat(&text).contains("from 0 priced terms"), "{text}");
 }
 
-/// the candidate rows of one object's table, which are the lines after its region header that name a region.
+/// the candidate rows of one object's table, which are the lines after its region header that name a region, without the image lines under them.
 fn candidate_rows(text: &str, object: &str) -> Vec<String> {
     let at = text
         .find(&format!("\n  {object}\n"))
@@ -795,7 +797,9 @@ fn candidate_rows(text: &str, object: &str) -> Vec<String> {
     after[header..]
         .lines()
         .skip(1)
-        .take_while(|line| line.starts_with("    sram"))
+        // a row priced from another image carries the images on the lines under it, and those belong to the row rather than ending the table.
+        .take_while(|line| line.starts_with("    sram") || line.starts_with("      image "))
+        .filter(|line| line.starts_with("    sram"))
         .map(str::to_string)
         .collect()
 }
@@ -1035,4 +1039,81 @@ fn a_declared_extent_the_image_does_not_carry_is_reported_rather_than_fallen_thr
     assert!(notes[0].contains("stack"), "{}", notes[0]);
     assert!(notes[0].contains("tx_byte_pool_buffer"), "{}", notes[0]);
     assert!(flat(&text).contains("not_in_this_image"), "{text}");
+}
+
+/// a coefficient beside a runtime-placed object is printed with the basis its own entry declares, since the radio's entry is unmeasured and the same object's candidate rows already count it as unpriced.
+#[test]
+fn a_runtime_placed_coefficient_prints_its_own_basis() {
+    let Some(text) = audit_of(&all_runtime_placed()) else {
+        return;
+    };
+    assert!(
+        text.contains("    stack x emw3080.spi dma, unmeasured, and not in the total above"),
+        "{text}"
+    );
+    assert!(text
+        .contains("    stack x gpdma1.data, measured, this platform, and not in the total above"));
+    assert!(!text.contains("emw3080.spi dma, measured"));
+}
+
+/// a number carried from the image it was measured on to another one says so beside the number, with both images, and says when the audited image is not known.
+#[test]
+fn a_row_priced_from_another_image_names_both_images() {
+    let root = root();
+    let profile = Profile::from_toml(&read(&root.join("profiles/stm32u585.toml"))).unwrap();
+    let characterisation = Characterisation::from_toml(&read(
+        &root.join("profiles/stm32u585.characterisation.toml"),
+    ))
+    .unwrap();
+    let config = write_temp("images", &all_runtime_placed());
+    let table = root.join("profiles/stm32u585.objects.toml");
+    let text = report_from(
+        Objects::Table(&table),
+        &profile,
+        &characterisation,
+        Some(config.to_str().unwrap()),
+        None,
+    )
+    .unwrap();
+    std::fs::remove_file(&config).unwrap();
+    // the stack's sram3 row is priced from the data term of one campaign and the descriptor term of another, and the table names the image it was taken from.
+    let stack = text.split("\n  stack\n").nth(1).unwrap();
+    let row = stack.split("\n    sram3 ").nth(1).unwrap();
+    let under: Vec<&str> = row.lines().skip(1).take(2).collect();
+    assert_eq!(
+        under,
+        [
+            "      image 653627b4, not this binary, which is 0b78c30a",
+            "      image e64f6083, not this binary, which is 0b78c30a",
+        ],
+        "{text}"
+    );
+
+    // a priced placement read from a binary whose image was not given cannot be called a match.
+    let Some(text) = audit_of(AS_RESERVATIONS) else {
+        return;
+    };
+    assert!(
+        text.contains(
+            "    measured, this platform, image 653627b4, this binary not known to be it"
+        ),
+        "{text}"
+    );
+}
+
+/// an object another workload declares is in the binary, so a coefficient naming it is reported under its own heading rather than among the objects the binary does not carry.
+#[test]
+fn an_object_another_workload_declares_has_its_own_heading() {
+    let Some(text) = audit_of(AS_RESERVATIONS) else {
+        return;
+    };
+    let other = text
+        .split("\ncoefficients for objects another workload declares\n")
+        .nth(1)
+        .unwrap_or_else(|| panic!("{text}"));
+    assert!(other.contains("  runtime.state x gpdma1.data"), "{text}");
+    assert!(
+        !text.contains("coefficients this binary carries no object for"),
+        "{text}"
+    );
 }

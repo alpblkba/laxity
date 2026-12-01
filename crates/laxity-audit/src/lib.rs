@@ -101,7 +101,7 @@ pub struct RuntimePlaced {
     pub regions: Vec<u8>,
     /// the object's own size as the application declares it, which is what a per candidate cost is computed on.
     pub declared_bytes: Option<u64>,
-    /// the coefficients that name this object, which apply to it and are still not in the total, since there is no placement for them to apply to.
+    /// the coefficients that name this object, each with the basis its entry declares, which apply to it and are still not in the total, since there is no placement for them to apply to.
     pub coefficients: Vec<String>,
 }
 
@@ -112,6 +112,8 @@ pub struct Workload {
     pub window_cycles: u64,
     pub objects: Vec<ObjectSpec>,
     pub requesters: Vec<Requester>,
+    /// the objects the other workloads declare, by the qualified name the characterisation uses for them, so that a coefficient naming one is not taken for a coefficient naming nothing.
+    pub elsewhere: Vec<String>,
 }
 
 /// the window used when no laxity.toml declares one, which the report labels as this example's own number rather than anybody's measurement.
@@ -142,6 +144,7 @@ impl DeclaredWorkload {
                 window_cycles: UNDECLARED_WINDOW,
                 objects: Vec::new(),
                 requesters: Vec::new(),
+                elsewhere: Vec::new(),
             },
             declared_window: None,
             deadline_cycles: None,
@@ -260,12 +263,32 @@ impl DeclaredWorkload {
                 window_cycles: declared_window.unwrap_or(UNDECLARED_WINDOW),
                 objects,
                 requesters,
+                elsewhere: document
+                    .object
+                    .iter()
+                    .filter(|object| object.workload != name)
+                    .map(|object| object.qualified_name())
+                    .collect(),
             },
             declared_window,
             deadline_cycles,
             unresolved,
             platform_mismatch,
         })
+    }
+}
+
+/// the image a number was measured on, against the image being priced, in the short form that fits beside the number. an unknown audited image is not a match, since not knowing is not the same as agreeing.
+pub fn image_against(measured: &str, audited: Option<&str>) -> String {
+    let short = |image: &str| image[..8.min(image.len())].to_string();
+    match audited {
+        Some(image) if image == measured => format!("image {}, this binary", short(measured)),
+        Some(image) => format!(
+            "image {}, not this binary, which is {}",
+            short(measured),
+            short(image)
+        ),
+        None => format!("image {}, this binary not known to be it", short(measured)),
     }
 }
 
@@ -288,17 +311,7 @@ impl Provenance {
 
     /// the short form that goes on the line under every coefficient, since a reader who skips a preamble must not be able to take one for a number measured on their own binary.
     pub fn short(&self) -> String {
-        let measured = &self.characterisation_image[..8.min(self.characterisation_image.len())];
-        match &self.audited_image {
-            Some(image) if image == &self.characterisation_image => {
-                format!("image {measured}, this binary")
-            }
-            Some(image) => format!(
-                "image {measured}, not this binary, which is {}",
-                &image[..8.min(image.len())]
-            ),
-            None => format!("image {measured}, this binary not known to be it"),
-        }
+        image_against(&self.characterisation_image, self.audited_image.as_deref())
     }
 
     /// the whole sentence, for the one place that has room for it.
@@ -329,6 +342,8 @@ pub struct Audit {
     pub unplaced: Vec<String>,
     /// coefficients dropped because the object they name is not placed in this binary.
     pub unattached: Vec<String>,
+    /// coefficients dropped because the object they name belongs to another workload, which the binary may carry and this workload does not price.
+    pub other_workload: Vec<String>,
     /// objects that named several symbols and whose source carries only some of them, so that a declaration which has drifted from the binary is said out loud rather than resolved quietly.
     pub partial_symbols: Vec<String>,
     /// objects whose region the source cannot fix, which are diagnosed rather than priced.
@@ -372,48 +387,155 @@ pub fn audit_from(
     audited_image: Option<&str>,
 ) -> Result<Audit, String> {
     let (found, source_image) = source.read(profile)?;
+    let mismatch = platform_mismatch(&found, source, profile);
 
-    // nothing checks that an ELF was built for the platform its configuration declares, and an ELF for another platform has almost every object outside every declared region. none at all inside one is the end of that range and the only unambiguous point on it, so that is what is reported and a partial mismatch is not, since a binary that genuinely places little in the declared regions looks the same. the signal is the start regions the reader above has already resolved.
-    //
-    // a table reaches this check having already been refused for declaring another platform, and its start regions are recomputed from the profile rather than read, so the only way one arrives here is by placing every object outside every region. that is the same condition and the sentence names whichever source it read.
-    let mismatch = (!found.is_empty() && found.iter().all(|entry| entry.start_region.is_none()))
-        .then(|| {
-            format!(
-                "the {} and the profile may not belong together: no object in {} starts inside any region the {} profile declares",
-                source.label(),
-                source.path().display(),
-                profile.platform
-            )
-        });
-
-    let mut placements = Vec::new();
-    let mut unplaced = Vec::new();
-    let mut partial_symbols = Vec::new();
-    let mut runtime_placed = Vec::new();
-    let mut size_from = Vec::new();
-    let mut contradictions = Vec::new();
+    let mut join = Join::new(source, profile, &found);
     // a table is a transcription of a binary and not the binary, so a declaration written from the same stale source agrees with it without the firmware agreeing. the checks below that compare the two therefore say they did not run rather than reporting a clean result, which is the conservative answer of the three available and the one a reader cannot mistake for a pass.
-    let compares_binary = matches!(source, Objects::Elf(_));
-    if !compares_binary && workload.objects.iter().any(needs_the_binary) {
-        contradictions.push(format!(
+    if !join.compares_binary && workload.objects.iter().any(needs_the_binary) {
+        join.contradictions.push(format!(
             "the declared sizes, addresses and candidate regions could not be checked against the binary, because the objects came from the {} at {} and a table carries what somebody wrote down rather than what the linker did",
             source.label(),
             source.path().display()
         ));
     }
     for spec in &workload.objects {
-        let parts: Vec<_> = found
+        join.object(spec);
+    }
+    let (applicable, unattached, other_workload) = attach_coefficients(
+        characterisation,
+        &join.placements,
+        &mut join.runtime_placed,
+        &workload.elsewhere,
+    );
+
+    let cost = cost(
+        &join.placements,
+        &workload.requesters,
+        &applicable,
+        &profile.regions,
+        workload.window_cycles,
+        profile.clock_hz,
+    )?;
+    let quiet = quiet_cost(
+        &join.placements,
+        characterisation,
+        &profile.regions,
+        &workload.name,
+    );
+
+    Ok(Audit {
+        provenance: Provenance {
+            characterisation_image: characterisation.image_sha256.clone(),
+            characterisation_date: characterisation.date.clone(),
+            characterisation_platform: characterisation.platform.clone(),
+            // a table says which binary it was taken from and an explicit argument says which binary is being priced, so the argument wins and the table fills the gap the discovered audit used to leave empty.
+            audited_image: audited_image.map(str::to_string).or(source_image),
+        },
+        placements: join.placements,
+        unplaced: join.unplaced,
+        unattached,
+        other_workload,
+        partial_symbols: join.partial_symbols,
+        runtime_placed: join.runtime_placed,
+        size_from: join.size_from,
+        contradictions: join.contradictions,
+        mismatch,
+        cost,
+        quiet,
+    })
+}
+
+/// whether the source and the profile describe the same platform, as far as one signal can say.
+///
+/// nothing checks that an ELF was built for the platform its configuration declares, and an ELF for another platform has almost every object outside every declared region. none at all inside one is the end of that range and the only unambiguous point on it, so that is what is reported and a partial mismatch is not, since a binary that genuinely places little in the declared regions looks the same. the signal is the start regions the reader above has already resolved.
+///
+/// a table reaches this check having already been refused for declaring another platform, and its start regions are recomputed from the profile rather than read, so the only way one arrives here is by placing every object outside every region. that is the same condition and the sentence names whichever source it read.
+fn platform_mismatch(
+    found: &[AllocatedObject],
+    source: Objects,
+    profile: &Profile,
+) -> Option<String> {
+    (!found.is_empty() && found.iter().all(|entry| entry.start_region.is_none())).then(|| {
+        format!(
+            "the {} and the profile may not belong together: no object in {} starts inside any region the {} profile declares",
+            source.label(),
+            source.path().display(),
+            profile.platform
+        )
+    })
+}
+
+/// the symbols one declared object resolved to in the source.
+struct Resolved {
+    /// the first symbol found, which names the object in every note.
+    symbol: String,
+    section: String,
+    /// the lowest address of the symbols found.
+    addr: u64,
+    /// the symbols found, summed.
+    bytes: u64,
+}
+
+/// the join of a workload's declared objects against what the source carries, with everything each step finds collected in one place.
+struct Join<'a> {
+    source: Objects<'a>,
+    profile: &'a Profile,
+    found: &'a [AllocatedObject],
+    /// whether the objects came from a binary, which is the only source a declaration can be checked against.
+    compares_binary: bool,
+    placements: Vec<Placement>,
+    runtime_placed: Vec<RuntimePlaced>,
+    unplaced: Vec<String>,
+    partial_symbols: Vec<String>,
+    size_from: Vec<ObjectSource>,
+    contradictions: Vec<String>,
+}
+
+impl<'a> Join<'a> {
+    fn new(source: Objects<'a>, profile: &'a Profile, found: &'a [AllocatedObject]) -> Self {
+        Join {
+            source,
+            profile,
+            found,
+            compares_binary: matches!(source, Objects::Elf(_)),
+            placements: Vec::new(),
+            runtime_placed: Vec::new(),
+            unplaced: Vec::new(),
+            partial_symbols: Vec::new(),
+            size_from: Vec::new(),
+            contradictions: Vec::new(),
+        }
+    }
+
+    /// one declared object: resolve its symbols, check the declaration against them, then place it as the object itself or as something carved out of a container.
+    fn object(&mut self, spec: &ObjectSpec) {
+        let Some(resolved) = self.resolve(spec) else {
+            return;
+        };
+        self.check_extent(spec, &resolved);
+        if spec.symbol_kind == SymbolKind::Object {
+            self.place_object(spec, &resolved);
+        } else {
+            self.place_carved(spec, resolved);
+        }
+    }
+
+    /// the symbols the declaration names, joined into one extent, or nothing when the source carries none of them.
+    fn resolve(&mut self, spec: &ObjectSpec) -> Option<Resolved> {
+        let source = self.source;
+        let parts: Vec<_> = self
+            .found
             .iter()
-            .filter(|entry| spec.symbols.iter().any(|name| *name == entry.object.name))
+            .filter(|entry| spec.symbols.contains(&entry.object.name))
             .collect();
         if parts.is_empty() {
-            unplaced.push(format!(
+            self.unplaced.push(format!(
                 "{}, no symbol of {:?} is in this {}",
                 spec.name,
                 spec.symbols,
                 source.label()
             ));
-            continue;
+            return None;
         }
         // an object made of several symbols starts at the lowest of them and is as large as all of them together, which is how tools/laxity resolves the same declaration.
         let addr = parts.iter().map(|entry| entry.object.addr).min().unwrap();
@@ -433,7 +555,7 @@ pub fn audit_from(
                     .iter()
                     .map(|entry| entry.object.name.as_str())
                     .collect();
-                partial_symbols.push(format!(
+                self.partial_symbols.push(format!(
                     "{}, declared as {:?}, resolved {:?}, and this {} carries no {:?}",
                     spec.name,
                     spec.symbols,
@@ -447,7 +569,7 @@ pub fn audit_from(
                     .iter()
                     .map(|entry| format!("{} is {} B", entry.object.name, entry.object.bytes))
                     .collect();
-                contradictions.push(format!(
+                self.contradictions.push(format!(
                     "{} declares {:?} as two names for one object and this {} carries both, where {}, so the extent used below is their sum, {symbol_bytes} B, which is no symbol's size",
                     spec.name,
                     spec.symbols,
@@ -456,19 +578,33 @@ pub fn audit_from(
                 ));
             }
         }
+        Some(Resolved {
+            symbol,
+            section,
+            addr,
+            bytes: symbol_bytes,
+        })
+    }
 
+    /// the declared candidate regions against the extent the object moves within.
+    fn check_extent(&mut self, spec: &ObjectSpec, resolved: &Resolved) {
+        let source = self.source;
+        let profile = self.profile;
+        let symbol = &resolved.symbol;
         // the declared candidates were parsed and read by nothing, so a candidate the resolved symbol does not cover was declared, priced per candidate and never questioned.
         //
         // the fact is reported and the cause is not, because there are two and an audit cannot tell them apart. arena declares sram4 against a reservation that reaches sram1 to sram3, which is a candidate the firmware cannot produce. stack declares three regions against tx_byte_pool_buffer, which is in SRAM3 alone, and there the candidates are real and the declared symbol is not the extent, since the firmware carves the stack's page out of laxity_arena_span.
         // the extent is the declared one where the declaration names one, and the resolved symbol otherwise. an object carved out of something else moves within that thing and not within itself, and this is the only place that distinction is read.
         //
         // a declared name the image does not carry is a third case and not the second one. falling through to the resolved symbol is still what happens, since refusing to run on a bad name would be less useful than running and saying the name was bad, but the two used to produce the same report and a declaration that could not be honoured read as one that was never written.
-        let declared_extent = spec
-            .extent_symbol
-            .as_deref()
-            .map(|name| (name, found.iter().find(|entry| entry.object.name == name)));
+        let declared_extent = spec.extent_symbol.as_deref().map(|name| {
+            (
+                name,
+                self.found.iter().find(|entry| entry.object.name == name),
+            )
+        });
         if let Some((name, None)) = declared_extent {
-            contradictions.push(format!(
+            self.contradictions.push(format!(
                 "{} declares extent_symbol {name}, which this {} does not carry, so the candidates below were tested against {symbol} instead",
                 spec.name,
                 source.label()
@@ -476,7 +612,7 @@ pub fn audit_from(
         }
         let (extent, extent_addr, extent_bytes) = declared_extent
             .and_then(|(_, entry)| entry)
-            .map_or((symbol.clone(), addr, symbol_bytes), |entry| {
+            .map_or((symbol.clone(), resolved.addr, resolved.bytes), |entry| {
                 (
                     entry.object.name.clone(),
                     entry.object.addr,
@@ -487,13 +623,13 @@ pub fn audit_from(
             .regions(&profile.regions);
         for candidate in &spec.declared_candidates {
             let Some(region) = profile.region_named(candidate) else {
-                contradictions.push(format!(
+                self.contradictions.push(format!(
                     "{} declares region {candidate} as a candidate and this profile does not declare it at all",
                     spec.name
                 ));
                 continue;
             };
-            if compares_binary
+            if self.compares_binary
                 && spec.symbol_kind == SymbolKind::Reservation
                 && !spanned.contains(&region.id)
             {
@@ -501,80 +637,100 @@ pub fn audit_from(
                     .iter()
                     .map(|id| region_label(&profile.regions, *id))
                     .collect();
-                contradictions.push(format!(
+                self.contradictions.push(format!(
                     "{} declares region {candidate} as a candidate and the reservation {extent} it moves within covers only {}, so either that candidate is unreachable or {extent} is not the extent this object moves within",
                     spec.name,
                     names.join(", ")
                 ));
             }
         }
+    }
 
-        if spec.symbol_kind == SymbolKind::Object {
-            // the declaration says this symbol is the object, so the binary carries both numbers and the declared ones were accepted by the schema and compared with nothing. the ELF's number is what gets priced, which is why a stale declaration read as a clean audit, and both are named here without either being picked.
-            if compares_binary {
-                if let Some(declared) = spec.declared_bytes.filter(|bytes| *bytes != symbol_bytes) {
-                    contradictions.push(format!(
-                        "{} is declared {declared} B and the symbol {symbol} this ELF carries is {symbol_bytes} B, and the ELF's size is what was priced",
-                        spec.name
-                    ));
-                }
-                if let Some(declared) = spec.declared_address.filter(|at| *at != addr) {
-                    contradictions.push(format!(
-                        "{} is declared at 0x{declared:08x} and this ELF puts {symbol} at 0x{addr:08x}, and the ELF's address is what was priced",
-                        spec.name
-                    ));
-                }
-            }
-            let placed =
-                Placement::new(&spec.name, symbol_bytes, &section, Address::LinkTime(addr));
-            let regions = placed.regions(&profile.regions);
-            if regions.is_empty() {
-                unplaced.push(format!(
-                    "{}, at 0x{addr:08x}, is outside every declared region",
+    /// an object whose symbol is the object itself, placed where the source puts it.
+    fn place_object(&mut self, spec: &ObjectSpec, resolved: &Resolved) {
+        let source = self.source;
+        let profile = self.profile;
+        let symbol = &resolved.symbol;
+        let addr = resolved.addr;
+        let symbol_bytes = resolved.bytes;
+        // the declaration says this symbol is the object, so the binary carries both numbers and the declared ones were accepted by the schema and compared with nothing. the ELF's number is what gets priced, which is why a stale declaration read as a clean audit, and both are named here without either being picked.
+        if self.compares_binary {
+            if let Some(declared) = spec.declared_bytes.filter(|bytes| *bytes != symbol_bytes) {
+                self.contradictions.push(format!(
+                    "{} is declared {declared} B and the symbol {symbol} this ELF carries is {symbol_bytes} B, and the ELF's size is what was priced",
                     spec.name
                 ));
-                continue;
             }
-            // the declaration says this symbol is the object, and an object does not span banks the way a reservation does, so a span over several regions is the declaration and the binary disagreeing. it is still priced on what the declaration says, and the disagreement is printed rather than swallowed.
-            if regions.len() > 1 {
-                let names: Vec<String> = regions
-                    .iter()
-                    .map(|id| region_label(&profile.regions, *id))
-                    .collect();
-                contradictions.push(format!(
-                    "{} is declared as the object itself and its symbol {symbol} covers {}, so it is priced in every one of them",
-                    spec.name,
-                    names.join(", ")
+            if let Some(declared) = spec.declared_address.filter(|at| *at != addr) {
+                self.contradictions.push(format!(
+                    "{} is declared at 0x{declared:08x} and this ELF puts {symbol} at 0x{addr:08x}, and the ELF's address is what was priced",
+                    spec.name
                 ));
             }
-            size_from.push(ObjectSource {
-                object: spec.name.clone(),
-                size: format!("the {} symbol {symbol}", source.label()),
-                address: format!("the {} symbol {symbol}", source.label()),
-            });
-            placements.push(placed);
-            continue;
         }
+        let placed = Placement::new(
+            &spec.name,
+            symbol_bytes,
+            &resolved.section,
+            Address::LinkTime(addr),
+        );
+        let regions = placed.regions(&profile.regions);
+        if regions.is_empty() {
+            self.unplaced.push(format!(
+                "{}, at 0x{addr:08x}, is outside every declared region",
+                spec.name
+            ));
+            return;
+        }
+        // the declaration says this symbol is the object, and an object does not span banks the way a reservation does, so a span over several regions is the declaration and the binary disagreeing. it is still priced on what the declaration says, and the disagreement is printed rather than swallowed.
+        if regions.len() > 1 {
+            let names: Vec<String> = regions
+                .iter()
+                .map(|id| region_label(&profile.regions, *id))
+                .collect();
+            self.contradictions.push(format!(
+                "{} is declared as the object itself and its symbol {symbol} covers {}, so it is priced in every one of them",
+                spec.name,
+                names.join(", ")
+            ));
+        }
+        self.size_from.push(ObjectSource {
+            object: spec.name.clone(),
+            size: format!("the {} symbol {symbol}", source.label()),
+            address: format!("the {} symbol {symbol}", source.label()),
+        });
+        self.placements.push(placed);
+    }
 
+    /// an object carved out of the container its symbol names, placed in its declared region or, with none declared, left to be priced per candidate.
+    fn place_carved(&mut self, spec: &ObjectSpec, resolved: Resolved) {
+        let source = self.source;
+        let profile = self.profile;
+        let Resolved {
+            symbol,
+            section,
+            addr,
+            bytes: symbol_bytes,
+        } = resolved;
         // the symbol is the container the object is carved out of, so the size is the declaration's and the symbol only says how much room there was.
         if let Some(bytes) = spec.declared_bytes {
             if symbol_bytes < bytes {
-                contradictions.push(format!(
+                self.contradictions.push(format!(
                     "{} is declared as {bytes} B carved out of {symbol}, which is {symbol_bytes} B, so the container is smaller than the object",
                     spec.name
                 ));
             }
         }
         let Some(bytes) = spec.declared_bytes else {
-            unplaced.push(format!(
+            self.unplaced.push(format!(
                 "{}, declared as carved out of {symbol} and given no size, so its own size is in neither the declaration nor this {}",
                 spec.name,
                 source.label()
             ));
-            continue;
+            return;
         };
         let Some(region_name) = spec.declared_region.as_deref() else {
-            runtime_placed.push(RuntimePlaced {
+            self.runtime_placed.push(RuntimePlaced {
                 name: spec.name.clone(),
                 symbol,
                 section,
@@ -585,18 +741,18 @@ pub fn audit_from(
                 declared_bytes: Some(bytes),
                 coefficients: Vec::new(),
             });
-            continue;
+            return;
         };
         let Some(region) = profile.region_named(region_name) else {
-            unplaced.push(format!(
+            self.unplaced.push(format!(
                 "{}, declared in region {region_name}, which this profile does not declare",
                 spec.name
             ));
-            continue;
+            return;
         };
         // the declaration names the region and the cost is charged once per region however many bytes are in it, so an object with no declared address sits at the region's base and the region is the whole of what that decides.
         let at = spec.declared_address.unwrap_or(region.base);
-        size_from.push(ObjectSource {
+        self.size_from.push(ObjectSource {
             object: spec.name.clone(),
             size: format!("the declaration, object.size, since {symbol} is its container"),
             address: match spec.declared_address {
@@ -606,71 +762,53 @@ pub fn audit_from(
                 ),
             },
         });
-        placements.push(Placement::new(
+        self.placements.push(Placement::new(
             &spec.name,
             bytes,
             &section,
             Address::LinkTime(at),
         ));
     }
+}
 
-    // a coefficient whose object this binary does not carry is dropped rather than refused, because the characterisation describes a platform and the ELF is one program on it.
+/// the characterisation narrowed to the objects this placement carries, and the coefficients it dropped, split by whether another workload declares their object.
+///
+/// a coefficient whose object this binary does not carry is dropped rather than refused, because the characterisation describes a platform and the ELF is one program on it.
+fn attach_coefficients(
+    characterisation: &Characterisation,
+    placements: &[Placement],
+    runtime_placed: &mut [RuntimePlaced],
+    elsewhere: &[String],
+) -> (Characterisation, Vec<String>, Vec<String>) {
     let mut applicable = characterisation.clone();
     let placed_names: Vec<&str> = placements.iter().map(|p| p.object.name.as_str()).collect();
     let mut unattached = Vec::new();
+    let mut other_workload = Vec::new();
     applicable.coefficients.retain(|coefficient| {
         let keep = placed_names.contains(&coefficient.object.as_str());
         if !keep {
-            let label = format!(
+            let mut label = format!(
                 "{} x {}.{}",
                 coefficient.object, coefficient.requester, coefficient.endpoint
             );
+            if let Some(region) = &coefficient.region {
+                label.push_str(&format!(" in {region}"));
+            }
             // a coefficient naming a runtime placed object is not one this binary has no object for, so it is reported beside that object rather than among the objects the ELF does not carry.
             match runtime_placed
                 .iter_mut()
                 .find(|object| object.name == coefficient.object)
             {
-                Some(object) => object.coefficients.push(label),
+                Some(object) => object
+                    .coefficients
+                    .push(format!("{label}, {}", coefficient.basis.label())),
+                None if elsewhere.contains(&coefficient.object) => other_workload.push(label),
                 None => unattached.push(label),
             }
         }
         keep
     });
-
-    let cost = cost(
-        &placements,
-        &workload.requesters,
-        &applicable,
-        &profile.regions,
-        workload.window_cycles,
-        profile.clock_hz,
-    )?;
-    let quiet = quiet_cost(
-        &placements,
-        characterisation,
-        &profile.regions,
-        &workload.name,
-    );
-
-    Ok(Audit {
-        provenance: Provenance {
-            characterisation_image: characterisation.image_sha256.clone(),
-            characterisation_date: characterisation.date.clone(),
-            characterisation_platform: characterisation.platform.clone(),
-            // a table says which binary it was taken from and an explicit argument says which binary is being priced, so the argument wins and the table fills the gap the discovered audit used to leave empty.
-            audited_image: audited_image.map(str::to_string).or(source_image),
-        },
-        placements,
-        unplaced,
-        unattached,
-        partial_symbols,
-        runtime_placed,
-        size_from,
-        contradictions,
-        mismatch,
-        cost,
-        quiet,
-    })
+    (applicable, unattached, other_workload)
 }
 
 /// whether an object declares anything only a binary can contradict, which is what decides whether a table source has a check to say it could not run.
@@ -688,7 +826,7 @@ fn source_region(source: Objects, profile: &Profile, symbols: &[String]) -> Resu
     let (found, _) = source.read(profile)?;
     let mut names: Vec<String> = found
         .iter()
-        .filter(|entry| symbols.iter().any(|name| *name == entry.object.name))
+        .filter(|entry| symbols.contains(&entry.object.name))
         .filter_map(|entry| entry.start_region)
         .map(|id| region_label(&profile.regions, id))
         .collect();
@@ -754,7 +892,7 @@ pub fn candidates(
                 note: None,
                 quiet: quiet.and_then(|entry| entry.cycles()),
                 quiet_basis: quiet.map(|entry| entry.basis.label().to_string()),
-                declared: declared.iter().any(|name| *name == region.name),
+                declared: declared.contains(&region.name),
             };
             // whether the object fits is arithmetic on two sizes and nothing else. regions_spanned answers which declared regions a span touches, which is a different question: a span running off the top of the last declared region touches nothing above it, so it reads as contained.
             if bytes > region.bytes {
@@ -875,7 +1013,7 @@ mod tests {
             .iter()
             .find(|requester| requester.endpoint == "descriptors")
             .unwrap();
-        assert_eq!(descriptors.transactions_per_second, Some(200_000.0));
+        assert_eq!(descriptors.transactions_per_second, Some(12_800_000.0));
         assert_eq!(
             document
                 .requester
@@ -887,6 +1025,87 @@ mod tests {
         );
         // all three requesters resolve to a region, two of them through the object they are declared against.
         assert_eq!(declared.workload.requesters.len(), 3);
+    }
+
+    /// the descriptor coefficient was fitted against data transactions, so the descriptor endpoint has to declare its rate in data transactions for the two to multiply into cycles. the stack in sram3 is the overlap that term prices.
+    #[test]
+    fn the_descriptor_term_is_the_coefficient_times_data_transactions_in_the_window() {
+        let root = std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."));
+        let table = root.join("profiles/stm32u585.objects.toml");
+        let profile = reference_profile();
+        let characterisation = Characterisation::from_toml(
+            &std::fs::read_to_string(root.join("profiles/stm32u585.characterisation.toml"))
+                .unwrap(),
+        )
+        .unwrap();
+        let document = ApplicationDocument::from_toml(REFERENCE_CONFIG).unwrap();
+        let declared = DeclaredWorkload::from_document(
+            &document,
+            "inference",
+            &profile,
+            Objects::Table(&table),
+        )
+        .unwrap();
+        let work = &declared.workload;
+        let sram3 = candidates("stack", 4096, ".bss", &profile, &characterisation, work)
+            .into_iter()
+            .find(|candidate| candidate.region == "sram3")
+            .unwrap();
+        let term = sram3
+            .cost
+            .unwrap()
+            .terms
+            .into_iter()
+            .find(|term| term.endpoint == "descriptors")
+            .unwrap();
+        let window = work.window_cycles as f64 / profile.clock_hz as f64;
+        let expected = 0.020 * 12_800_000.0 * window;
+        assert!(
+            (term.low.unwrap() - expected).abs() < 1e-9,
+            "{term:?}, expected {expected}"
+        );
+        assert_eq!(term.low, term.high);
+    }
+
+    /// the arena is declared by the reservation the binary carries, so the shipped declaration resolves without naming a symbol the image does not have.
+    #[test]
+    fn the_shipped_arena_declaration_names_only_symbols_the_image_carries() {
+        let root = std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."));
+        let table = root.join("profiles/stm32u585.objects.toml");
+        let profile = reference_profile();
+        let characterisation = Characterisation::from_toml(
+            &std::fs::read_to_string(root.join("profiles/stm32u585.characterisation.toml"))
+                .unwrap(),
+        )
+        .unwrap();
+        let document = ApplicationDocument::from_toml(REFERENCE_CONFIG).unwrap();
+        let declared = DeclaredWorkload::from_document(
+            &document,
+            "inference",
+            &profile,
+            Objects::Table(&table),
+        )
+        .unwrap();
+        let arena = declared
+            .workload
+            .objects
+            .iter()
+            .find(|spec| spec.name == "arena")
+            .unwrap();
+        assert_eq!(arena.symbols, ["laxity_arena_span"]);
+        let audit = audit_from(
+            Objects::Table(&table),
+            &profile,
+            &characterisation,
+            &declared.workload,
+            None,
+        )
+        .unwrap();
+        assert!(
+            audit.partial_symbols.is_empty(),
+            "{:?}",
+            audit.partial_symbols
+        );
     }
 
     /// an ELF audited against another platform's profile has almost every object outside every declared region, and none at all inside one is the end of that range, so the report says the two may not belong together rather than leaving the stderr line naming what it resolved as the only hint.

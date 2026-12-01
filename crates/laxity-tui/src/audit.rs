@@ -277,7 +277,7 @@ impl AuditModel {
                             &runtime.section,
                             profile,
                             characterisation,
-                            &work,
+                            work,
                             true,
                         ),
                         None => profile
@@ -296,7 +296,7 @@ impl AuditModel {
                     .find(|(name, _, _)| name == &object.name)
                     .cloned()
                     .unwrap_or_else(|| (object.name.clone(), object.bytes, ".bss".to_string()));
-                what_if_rows(&object.name, bytes, &section, profile, characterisation, &work, false)
+                what_if_rows(&object.name, bytes, &section, profile, characterisation, work, false)
             })
             .collect();
 
@@ -353,6 +353,7 @@ mod tests {
             window_cycles: 320_320,
             objects: Vec::new(),
             requesters,
+            elsewhere: Vec::new(),
         }
     }
 

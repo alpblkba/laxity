@@ -176,7 +176,7 @@ fn moving_the_stack_out_of_the_aggressors_region_removes_almost_all_of_the_penal
     .unwrap();
 
     let removed = 100.0 * (1.0 - moved.high / default.high);
-    assert!(removed >= 96.8 && removed <= 98.3, "removed {removed}%");
+    assert!((96.8..=98.3).contains(&removed), "removed {removed}%");
     assert_eq!(moved.terms.len(), 1);
 }
 

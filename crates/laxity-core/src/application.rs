@@ -335,7 +335,14 @@ mod tests {
 
     #[test]
     fn an_object_naming_two_symbols_keeps_both_candidates() {
-        let document = ApplicationDocument::from_toml(REFERENCE).unwrap();
+        // the shipped arena names one symbol, so the second is added here rather than read from a file anybody may edit.
+        let anchor = "name = \"arena\"\nsymbol = \"laxity_arena_span\"\n";
+        assert!(REFERENCE.contains(anchor), "the arena block moved");
+        let two = REFERENCE.replace(
+            anchor,
+            "name = \"arena\"\nsymbol = \"laxity_arena_s1\"\nmap_symbol = \"laxity_arena_span\"\n",
+        );
+        let document = ApplicationDocument::from_toml(&two).unwrap();
         let arena = document.object_named("inference.arena").unwrap();
         assert_eq!(
             arena.symbol_names(),
@@ -501,8 +508,8 @@ symbol_kind = "reservation"
     #[test]
     fn a_field_the_schema_does_not_know_is_refused_rather_than_dropped() {
         let typo = REFERENCE.replace(
-            "transactions_per_second = 200000",
-            "transactions_per_sec = 200000",
+            "transactions_per_second = 12800000",
+            "transactions_per_sec = 12800000",
         );
         let error = ApplicationDocument::from_toml(&typo).unwrap_err();
         assert!(error.contains("transactions_per_sec"), "{error}");

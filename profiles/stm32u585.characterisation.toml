@@ -143,11 +143,12 @@ campaign = "descriptor-free-2026-09-26"
 
 # the cell of the eight cell descriptor table with the descriptor page in SRAM3 and the stack in SRAM3, which is this overlap's configuration.
 # the conditions of that table: the arena in SRAM1 and the aggressor's data in SRAM2 in all eight cells, so the cost is the page being fetched into a region the victim uses rather than the aggressor's data traffic.
-# the same table reads 0.026 for the stack in SRAM1 against the page in SRAM1, so this number belongs to SRAM3 and the schema cannot yet say so.
+# no cell of the same table isolates the stack in SRAM1: with the page there it reads 0.021 with only the arena beside it and 0.026 with the arena and the stack both beside it, so this number belongs to SRAM3 and says so.
 [[coefficient]]
 object = "stack"
 requester = "gpdma1"
 endpoint = "descriptors"
+region = "sram3"
 basis = "measured"
 value = 0.020
 campaign = "closing-2026-09-19"

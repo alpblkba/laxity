@@ -75,6 +75,8 @@ pub struct Coefficient {
     pub object: String,
     pub requester: String,
     pub endpoint: String,
+    /// the region the entry was measured in, for a term that differs by region. nothing means the entry applies in every region its requester touches.
+    pub region: Option<String>,
     pub basis: Basis,
     /// nothing only for an unmeasured entry, which has no measurement to attribute.
     pub source: Option<Source>,
@@ -130,7 +132,7 @@ impl Quiet {
 struct RawQuiet {
     region: String,
     victim: String,
-    basis: String,
+    basis: BasisKind,
     accesses: Option<u64>,
     value: Option<f64>,
     minimum: Option<f64>,
@@ -145,7 +147,8 @@ struct RawCoefficient {
     object: String,
     requester: String,
     endpoint: String,
-    basis: String,
+    region: Option<String>,
+    basis: BasisKind,
     value: Option<f64>,
     minimum: Option<f64>,
     maximum: Option<f64>,
@@ -219,95 +222,116 @@ fn characterise_victim_command(victim: &str) -> String {
     format!("no measurement implemented: a quiet charge for {victim} needs every requester off, which laxity characterise does not do")
 }
 
-/// the basis rules, which are the same three for a coefficient and for a quiet charge and are therefore written once.
-fn basis_of(
-    kind: &str,
-    basis: &str,
-    platform: &str,
+/// the basis a file names for an entry, before its fields are checked against it. an unknown word is kept as `Other` rather than refused by the reader, so that the refusal names the five legal ones.
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum BasisKind {
+    Measured,
+    Borrowed,
+    Bounded,
+    Mean,
+    Unmeasured,
+    #[serde(other)]
+    Other,
+}
+
+/// one entry's basis and the fields it is read from, which are the same for a coefficient and a quiet charge.
+struct RawBasis<'a> {
+    /// what the entry is, for the refusal text.
+    kind: &'a str,
+    platform: &'a str,
+    basis: BasisKind,
     value: Option<f64>,
     minimum: Option<f64>,
     maximum: Option<f64>,
     cells: Option<u32>,
     borrowed_from: Option<String>,
-    command: String,
-) -> Result<Basis, String> {
-    match basis {
-        // a measured number is one number taken on this platform, so a range beside it would mean two measurements under one label.
-        "measured" => {
-            if value.is_none() || minimum.is_some() || maximum.is_some() {
-                return Err(format!("a measured {kind} needs one value and no range"));
-            }
-            Ok(Basis::Measured {
-                value: value.unwrap(),
-            })
-        }
-        // a borrowed number is an order of magnitude from another part, so it carries a range and never a point value, and borrowing from the platform being characterised would mean it was not borrowed at all.
-        "borrowed" => {
-            let from = borrowed_from.unwrap_or_default();
-            if from.is_empty() || from == platform || minimum.is_none() || maximum.is_none() {
+    /// what an unmeasured entry carries instead of a number.
+    remediation: String,
+}
+
+/// the basis rules, written once as the combinations each basis accepts, with everything else refused.
+impl TryFrom<RawBasis<'_>> for Basis {
+    type Error = String;
+
+    fn try_from(raw: RawBasis<'_>) -> Result<Basis, String> {
+        use BasisKind::*;
+        let kind = raw.kind;
+        // a range runs from its minimum up, and one written the other way round would price a total whose low end is above its high end.
+        if let (Borrowed | Bounded | Mean, Some(low), Some(high)) =
+            (raw.basis, raw.minimum, raw.maximum)
+        {
+            if low > high {
+                let name = format!("{:?}", raw.basis).to_lowercase();
                 return Err(format!(
-                    "a borrowed {kind} needs another platform and a minimum..maximum range"
+                    "a {name} {kind} has a minimum of {low} above its maximum of {high}"
                 ));
             }
-            if value.is_some() {
-                return Err(format!("a borrowed {kind} cannot carry a point value"));
-            }
-            Ok(Basis::Borrowed {
-                from,
-                minimum: minimum.unwrap(),
-                maximum: maximum.unwrap(),
-            })
         }
-        // an upper bound taken here rather than borrowed, so it names no other platform and still carries a range rather than a value.
-        "bounded" => {
-            if minimum.is_none() || maximum.is_none() {
-                return Err(format!("a bounded {kind} needs a minimum..maximum range"));
+        match (
+            raw.basis,
+            raw.value,
+            raw.minimum,
+            raw.maximum,
+            raw.borrowed_from,
+            raw.cells,
+        ) {
+            // a measured number is one number taken on this platform, so a range beside it would mean two measurements under one label.
+            (Measured, Some(value), None, None, _, _) => Ok(Basis::Measured { value }),
+            (Measured, ..) => Err(format!("a measured {kind} needs one value and no range")),
+            // a borrowed number is an order of magnitude from another part, so it carries a range and never a point value, and borrowing from the platform being characterised would mean it was not borrowed at all.
+            (Borrowed, None, Some(minimum), Some(maximum), Some(from), _)
+                if !from.is_empty() && from != raw.platform =>
+            {
+                Ok(Basis::Borrowed {
+                    from,
+                    minimum,
+                    maximum,
+                })
             }
-            if value.is_some() {
-                return Err(format!("a bounded {kind} cannot carry a point value"));
+            (Borrowed, Some(_), Some(_), Some(_), Some(from), _)
+                if !from.is_empty() && from != raw.platform =>
+            {
+                Err(format!("a borrowed {kind} cannot carry a point value"))
             }
-            if borrowed_from.is_some() {
-                return Err(format!(
-                    "a bounded {kind} is measured here and names no other platform"
-                ));
+            (Borrowed, ..) => Err(format!(
+                "a borrowed {kind} needs another platform and a minimum..maximum range"
+            )),
+            // an upper bound taken here rather than borrowed, so it names no other platform and still carries a range rather than a value.
+            (Bounded, None, Some(minimum), Some(maximum), None, _) => {
+                Ok(Basis::Bounded { minimum, maximum })
             }
-            Ok(Basis::Bounded {
-                minimum: minimum.unwrap(),
-                maximum: maximum.unwrap(),
-            })
+            (Bounded, None, Some(_), Some(_), Some(_), _) => Err(format!(
+                "a bounded {kind} is measured here and names no other platform"
+            )),
+            (Bounded, Some(_), Some(_), Some(_), _, _) => {
+                Err(format!("a bounded {kind} cannot carry a point value"))
+            }
+            (Bounded, ..) => Err(format!("a bounded {kind} needs a minimum..maximum range")),
+            // a mean over several cells, which carries the range they read and their count and never a point value, since the point value is what would be mistaken for a measurement of one configuration.
+            (Mean, None, Some(minimum), Some(maximum), _, Some(cells)) if cells >= 2 => {
+                Ok(Basis::Mean {
+                    minimum,
+                    maximum,
+                    cells,
+                })
+            }
+            (Mean, None, Some(_), Some(_), _, _) => Err(format!(
+                "a mean {kind} needs the count of cells it averages, which is at least two"
+            )),
+            (Mean, Some(_), Some(_), Some(_), _, _) => {
+                Err(format!("a mean {kind} cannot carry a point value"))
+            }
+            (Mean, ..) => Err(format!("a mean {kind} needs a minimum..maximum range")),
+            // an unmeasured entry carries the command that would fix it, since a number there would be a guess wearing a measurement's clothes.
+            (Unmeasured, None, None, None, _, _) => Ok(Basis::Unmeasured {
+                remediation: raw.remediation,
+            }),
+            (Unmeasured, ..) => Err(format!("an unmeasured {kind} cannot carry a value")),
+            (Other, ..) => Err(format!(
+                "{kind} basis must be measured, borrowed, bounded, mean or unmeasured"
+            )),
         }
-        // a mean over several cells, which carries the range they read and their count and never a point value, since the point value is what would be mistaken for a measurement of one configuration.
-        "mean" => {
-            if minimum.is_none() || maximum.is_none() {
-                return Err(format!("a mean {kind} needs a minimum..maximum range"));
-            }
-            if value.is_some() {
-                return Err(format!("a mean {kind} cannot carry a point value"));
-            }
-            let count = cells.unwrap_or(0);
-            if count < 2 {
-                return Err(format!(
-                    "a mean {kind} needs the count of cells it averages, which is at least two"
-                ));
-            }
-            Ok(Basis::Mean {
-                minimum: minimum.unwrap(),
-                maximum: maximum.unwrap(),
-                cells: count,
-            })
-        }
-        // an unmeasured entry carries the command that would fix it, since a number there would be a guess wearing a measurement's clothes.
-        "unmeasured" => {
-            if value.is_some() || minimum.is_some() || maximum.is_some() {
-                return Err(format!("an unmeasured {kind} cannot carry a value"));
-            }
-            Ok(Basis::Unmeasured {
-                remediation: command,
-            })
-        }
-        _ => Err(format!(
-            "{kind} basis must be measured, borrowed, bounded, mean or unmeasured"
-        )),
     }
 }
 
@@ -395,23 +419,24 @@ impl Characterisation {
         let mut coefficients = Vec::with_capacity(raw.coefficient.len());
         for item in raw.coefficient {
             let command = characterise_command(&item.object, &item.requester, &item.endpoint);
-            let basis = basis_of(
-                "coefficient",
-                &item.basis,
-                &raw.platform,
-                item.value,
-                item.minimum,
-                item.maximum,
-                item.cells,
-                item.borrowed_from,
-                command,
-            )?;
+            let basis = Basis::try_from(RawBasis {
+                kind: "coefficient",
+                platform: &raw.platform,
+                basis: item.basis,
+                value: item.value,
+                minimum: item.minimum,
+                maximum: item.maximum,
+                cells: item.cells,
+                borrowed_from: item.borrowed_from,
+                remediation: command,
+            })?;
             let what = format!("{} x {}.{}", item.object, item.requester, item.endpoint);
             let source = source_of("coefficient", &what, &basis, item.campaign, &campaigns)?;
             coefficients.push(Coefficient {
                 object: item.object,
                 requester: item.requester,
                 endpoint: item.endpoint,
+                region: item.region,
                 basis,
                 source,
             });
@@ -420,17 +445,17 @@ impl Characterisation {
         let mut quiet = Vec::with_capacity(raw.quiet.len());
         for item in raw.quiet {
             let command = characterise_victim_command(&item.victim);
-            let basis = basis_of(
-                "quiet charge",
-                &item.basis,
-                &raw.platform,
-                item.value,
-                item.minimum,
-                item.maximum,
-                item.cells,
-                item.borrowed_from,
-                command,
-            )?;
+            let basis = Basis::try_from(RawBasis {
+                kind: "quiet charge",
+                platform: &raw.platform,
+                basis: item.basis,
+                value: item.value,
+                minimum: item.minimum,
+                maximum: item.maximum,
+                cells: item.cells,
+                borrowed_from: item.borrowed_from,
+                remediation: command,
+            })?;
             if quiet
                 .iter()
                 .any(|other: &Quiet| other.region == item.region && other.victim == item.victim)
@@ -509,6 +534,117 @@ mod tests {
             "borrowed from other-mcu, order of magnitude only"
         );
         assert_eq!(loaded.coefficients[2].basis.label(), "unmeasured");
+    }
+
+    #[test]
+    fn a_coefficient_carries_the_region_it_was_measured_in_when_it_names_one() {
+        let loaded = with("\n[[coefficient]]\nobject = \"s\"\nrequester = \"d\"\nendpoint = \"e\"\nregion = \"sram3\"\nbasis = \"measured\"\nvalue = 0.1\ncampaign = \"fixture\"\n\n[[coefficient]]\nobject = \"s\"\nrequester = \"d\"\nendpoint = \"f\"\nbasis = \"measured\"\nvalue = 0.1\ncampaign = \"fixture\"\n").unwrap();
+        assert_eq!(loaded.coefficients[0].region.as_deref(), Some("sram3"));
+        assert_eq!(loaded.coefficients[1].region, None);
+    }
+
+    #[test]
+    fn a_range_whose_minimum_is_above_its_maximum_is_refused() {
+        for basis in ["bounded", "mean"] {
+            let cells = if basis == "mean" { "cells = 2\n" } else { "" };
+            let err = with(&format!("\n[[coefficient]]\nobject = \"s\"\nrequester = \"d\"\nendpoint = \"e\"\nbasis = \"{basis}\"\nminimum = 0.2\nmaximum = 0.1\n{cells}campaign = \"fixture\"\n")).unwrap_err();
+            assert_eq!(
+                err,
+                format!("a {basis} coefficient has a minimum of 0.2 above its maximum of 0.1")
+            );
+        }
+        let err = with("\n[[quiet]]\nregion = \"sram3\"\nvictim = \"inference\"\nbasis = \"borrowed\"\nborrowed_from = \"other-mcu\"\nminimum = 5.0\nmaximum = 1.0\ncampaign = \"fixture\"\n").unwrap_err();
+        assert_eq!(
+            err,
+            "a borrowed quiet charge has a minimum of 5 above its maximum of 1"
+        );
+    }
+
+    /// every combination the basis rules refuse, with the text each one is refused with, for a coefficient and for a quiet charge.
+    #[test]
+    fn every_illegal_basis_combination_is_refused_with_its_own_text() {
+        let cases = [
+            ("measured", "", "a measured {} needs one value and no range"),
+            (
+                "measured",
+                "value = 1.0\nminimum = 0.0\n",
+                "a measured {} needs one value and no range",
+            ),
+            (
+                "borrowed",
+                "minimum = 0.0\nmaximum = 1.0\n",
+                "a borrowed {} needs another platform and a minimum..maximum range",
+            ),
+            (
+                "borrowed",
+                "borrowed_from = \"stm32u585\"\nminimum = 0.0\nmaximum = 1.0\n",
+                "a borrowed {} needs another platform and a minimum..maximum range",
+            ),
+            (
+                "borrowed",
+                "borrowed_from = \"other\"\nminimum = 0.0\n",
+                "a borrowed {} needs another platform and a minimum..maximum range",
+            ),
+            (
+                "borrowed",
+                "borrowed_from = \"other\"\nvalue = 0.5\nminimum = 0.0\nmaximum = 1.0\n",
+                "a borrowed {} cannot carry a point value",
+            ),
+            (
+                "bounded",
+                "maximum = 1.0\n",
+                "a bounded {} needs a minimum..maximum range",
+            ),
+            (
+                "bounded",
+                "value = 0.5\nminimum = 0.0\nmaximum = 1.0\n",
+                "a bounded {} cannot carry a point value",
+            ),
+            (
+                "bounded",
+                "borrowed_from = \"other\"\nminimum = 0.0\nmaximum = 1.0\n",
+                "a bounded {} is measured here and names no other platform",
+            ),
+            (
+                "mean",
+                "minimum = 0.0\ncells = 2\n",
+                "a mean {} needs a minimum..maximum range",
+            ),
+            (
+                "mean",
+                "value = 0.5\nminimum = 0.0\nmaximum = 1.0\ncells = 2\n",
+                "a mean {} cannot carry a point value",
+            ),
+            (
+                "mean",
+                "minimum = 0.0\nmaximum = 1.0\ncells = 1\n",
+                "a mean {} needs the count of cells it averages, which is at least two",
+            ),
+            (
+                "unmeasured",
+                "maximum = 1.0\n",
+                "an unmeasured {} cannot carry a value",
+            ),
+            (
+                "guessed",
+                "value = 1.0\n",
+                "{} basis must be measured, borrowed, bounded, mean or unmeasured",
+            ),
+        ];
+        for (basis, fields, text) in cases {
+            let coefficient = with(&format!("\n[[coefficient]]\nobject = \"s\"\nrequester = \"d\"\nendpoint = \"e\"\nbasis = \"{basis}\"\n{fields}campaign = \"fixture\"\n")).unwrap_err();
+            assert_eq!(
+                coefficient,
+                text.replace("{}", "coefficient"),
+                "{basis} {fields}"
+            );
+            let quiet = with(&format!("\n[[quiet]]\nregion = \"sram3\"\nvictim = \"inference\"\nbasis = \"{basis}\"\n{fields}campaign = \"fixture\"\n")).unwrap_err();
+            assert_eq!(
+                quiet,
+                text.replace("{}", "quiet charge"),
+                "{basis} {fields}"
+            );
+        }
     }
 
     #[test]

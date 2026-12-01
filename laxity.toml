@@ -15,9 +15,8 @@ deadline_cycles = 5046524
 [[object]]
 workload = "inference"
 name = "arena"
-symbol = "laxity_arena_s1"
+symbol = "laxity_arena_span"
 symbol_kind = "reservation"
-map_symbol = "laxity_arena_span"
 size = 2944
 movable = true
 # sram4 is not a candidate. the arena is carved out of laxity_arena_span, one contiguous array that starts in SRAM1, and SRAM4 is at 0x28000000, which that array cannot reach, so pricing sram4 would offer a placement this firmware cannot carry out. it comes back with the change that gives the firmware a second reservation there.
@@ -74,7 +73,8 @@ transactions_per_second = 12800000
 name = "gpdma1"
 endpoint = "descriptors"
 object = "laxity.desc"
-transactions_per_second = 200000
+# data transactions per second and not descriptor fetches, because the descriptor coefficient was fitted against data transactions: coefficient() in bench/sweeps/campaign_report.py takes x as the data transaction count, and the capture behind 0.020 ran 64 data transactions per 256 byte block. the 200000 blocks per second the channel runs at is therefore 12800000 here, the same count the data endpoint declares.
+transactions_per_second = 12800000
 
 [[requester]]
 name = "emw3080"

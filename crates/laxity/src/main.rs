@@ -35,7 +35,7 @@ fn main() -> ExitCode {
             print_help();
             return ExitCode::from(2);
         }
-        Some((first, rest)) if first == "-h" || first == "--help" || first == "help" => {
+        Some((first, _)) if first == "-h" || first == "--help" || first == "help" => {
             print_help();
             return ExitCode::SUCCESS;
         }

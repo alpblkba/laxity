@@ -2,7 +2,9 @@
 //!
 //! the renderer lives here rather than in whatever runs it, so that the laxity binary and this crate's own example print the same report from the same code.
 
-use crate::{audit_from, candidates, region_label, DeclaredWorkload, Objects};
+use crate::{
+    audit_from, candidates, image_against, region_label, Audit, DeclaredWorkload, Objects, Workload,
+};
 use laxity_core::characterisation::{Basis, Characterisation};
 use laxity_core::placement::occupied_regions;
 use laxity_core::profile::Profile;
@@ -43,6 +45,7 @@ pub fn report(
 }
 
 /// the same, from whichever source says where the symbols are.
+/// the same, from whichever source says where the symbols are.
 pub fn report_from(
     source: Objects,
     profile: &Profile,
@@ -57,9 +60,27 @@ pub fn report_from(
         None => DeclaredWorkload::undeclared("inference"),
     };
     let work = &declared.workload;
-    let deadline = declared.deadline_cycles;
     let report = audit_from(source, profile, characterisation, work, audited)?;
 
+    header(&mut out, source, profile, config, &declared);
+    placement(&mut out, &report, profile, &declared);
+    runtime_placed(&mut out, &report, source, profile, characterisation, work);
+    cost(&mut out, &report, profile, &declared);
+    quiet_charge(&mut out, &report, profile, characterisation, work);
+    unattached(&mut out, &report);
+    Ok(out)
+}
+
+/// the first lines: what was audited, the platform, the workload, its window and its deadline.
+fn header(
+    out: &mut String,
+    source: Objects,
+    profile: &Profile,
+    config: Option<&str>,
+    declared: &DeclaredWorkload,
+) {
+    let work = &declared.workload;
+    let deadline = declared.deadline_cycles;
     // the first line names the source as well as the path, since a reader handed a report has to be able to tell a verdict priced from a binary from one priced from a table.
     line!(
         out,
@@ -117,12 +138,14 @@ pub fn report_from(
     }
     line!(out);
     if let Some(note) = &declared.platform_mismatch {
-        for line in wrap(&format!("platform: {note}"), 76) {
-            line!(out, "  {line}");
-        }
+        paragraph(out, &format!("platform: {note}"), 76);
         line!(out);
     }
+}
 
+/// the objects the binary places, with every note that qualifies where they are.
+fn placement(out: &mut String, report: &Audit, profile: &Profile, declared: &DeclaredWorkload) {
+    let work = &declared.workload;
     line!(out, "placement");
     line!(out);
     line!(
@@ -161,41 +184,42 @@ pub fn report_from(
     }
     // the mismatch goes above the per object notes, since every one of them is a consequence of it whenever it is there.
     if let Some(note) = &report.mismatch {
-        for line in wrap(note, 76) {
-            line!(out, "  {line}");
-        }
+        paragraph(out, note, 76);
     }
     for line in &report.unplaced {
         line!(out, "  not placed: {line}");
     }
     for note in &report.partial_symbols {
-        for line in wrap(&format!("symbols: {note}"), 76) {
-            line!(out, "  {line}");
-        }
+        paragraph(out, &format!("symbols: {note}"), 76);
     }
     for note in &declared.unresolved {
-        for line in wrap(&format!("declaration: {note}"), 76) {
-            line!(out, "  {line}");
-        }
+        paragraph(out, &format!("declaration: {note}"), 76);
     }
     // the audit reads a size from the ELF for one object and from the declaration for another, and this tree holds three true sizes for the stack alone, so every number above says which one it is.
     for entry in &report.size_from {
-        for line in wrap(
+        paragraph(
+            out,
             &format!(
                 "source: {}, size from {}, address from {}.",
                 entry.object, entry.size, entry.address
             ),
             76,
-        ) {
-            line!(out, "  {line}");
-        }
+        );
     }
     for note in &report.contradictions {
-        for line in wrap(&format!("disagreement: {note}"), 76) {
-            line!(out, "  {line}");
-        }
+        paragraph(out, &format!("disagreement: {note}"), 76);
     }
+}
 
+/// the objects placed at run time, each with its cost per candidate region.
+fn runtime_placed(
+    out: &mut String,
+    report: &Audit,
+    source: Objects,
+    profile: &Profile,
+    characterisation: &Characterisation,
+    work: &Workload,
+) {
     if !report.runtime_placed.is_empty() {
         line!(out);
         line!(out, "placed at run time, so not in the total");
@@ -207,27 +231,17 @@ pub fn report_from(
                 .map(|id| region_label(&profile.regions, *id))
                 .collect();
             line!(out, "  {}", object.name);
-            for line in wrap(&format!(
+            paragraph(out, &format!(
                 "the symbol {} resolved for it is {} B at 0x{:08x}, which covers {}, and the declaration names no region of its own. that address is the extent this object may be placed within and not where it is, so where it went is chosen at run time and cannot be read out of this {}.",
-                object.symbol, object.span_bytes, object.addr, regions.join(", "), source.label()), 76) {
-                line!(out, "  {line}");
-            }
+                object.symbol, object.span_bytes, object.addr, regions.join(", "), source.label()), 76);
             let Some(bytes) = object.declared_bytes else {
-                for line in wrap(
-                    "the declaration gives no size for it either, so not even a cost per candidate region can be formed.", 76) {
-                    line!(out, "  {line}");
-                }
+                paragraph(out, "the declaration gives no size for it either, so not even a cost per candidate region can be formed.", 76);
                 continue;
             };
-            for line in wrap(&format!(
-                "the declaration says the object is {bytes} B, which is where the sizes below come from. there is no one placement for it and therefore no one placement cost, so the cost per candidate region is the answer."), 76) {
-                line!(out, "  {line}");
-            }
+            paragraph(out, &format!(
+                "the declaration says the object is {bytes} B, which is where the sizes below come from. there is no one placement for it and therefore no one placement cost, so the cost per candidate region is the answer."), 76);
             for coefficient in &object.coefficients {
-                line!(
-                    out,
-                    "    {coefficient}, measured and not in the total above"
-                );
+                line!(out, "    {coefficient}, and not in the total above");
             }
             line!(out);
             line!(
@@ -279,19 +293,27 @@ pub fn report_from(
                         .quiet_basis
                         .unwrap_or_else(|| "no charge recorded".to_string())
                 );
+                // a number carried from the image it was measured on to another one says so under the row it produced.
+                let audited = report.provenance.audited_image.as_deref();
+                for image in candidate.cost.iter().flat_map(|priced| priced.images()) {
+                    if audited != Some(image.as_str()) {
+                        line!(out, "      {}", image_against(&image, audited));
+                    }
+                }
             }
             // the legend sits under the table it explains and only when something is marked, because a mark with nothing to read it against is worse than no mark.
             if undeclared {
-                for line in wrap(
-                    "* this object does not declare that region among the ones it may move to, and the price is there to say what declaring it would buy.",
-                    74,
-                ) {
-                    line!(out, "  {line}");
-                }
+                paragraph(out, "* this object does not declare that region among the ones it may move to, and the price is there to say what declaring it would buy.", 74);
             }
         }
     }
+}
 
+/// the priced overlaps, their total and what the total leaves of the deadline.
+fn cost(out: &mut String, report: &Audit, profile: &Profile, declared: &DeclaredWorkload) {
+    let work = &declared.workload;
+    let audited = report.provenance.audited_image.as_deref();
+    let deadline = declared.deadline_cycles;
     line!(out);
     line!(out, "cost");
     line!(out);
@@ -322,7 +344,11 @@ pub fn report_from(
                     xacts,
                     format!("{:+.0} cyc", term.high.unwrap_or(0.0))
                 );
-                line!(out, "    measured, this platform, {}", measured_on(term));
+                line!(
+                    out,
+                    "    measured, this platform, {}",
+                    measured_on(term, audited)
+                );
             }
             Basis::Borrowed {
                 from,
@@ -348,7 +374,7 @@ pub fn report_from(
                 line!(
                     out,
                     "    borrowed from {from}, order of magnitude only, {}",
-                    measured_on(term)
+                    measured_on(term, audited)
                 );
             }
             Basis::Bounded { minimum, maximum } => {
@@ -369,7 +395,7 @@ pub fn report_from(
                 line!(
                     out,
                     "    an upper bound, never isolated, {}",
-                    measured_on(term)
+                    measured_on(term, audited)
                 );
             }
             Basis::Mean {
@@ -396,7 +422,7 @@ pub fn report_from(
                 line!(
                     out,
                     "    a mean over {cells} configurations, {}",
-                    measured_on(term)
+                    measured_on(term, audited)
                 );
                 // a reader who takes the spread for noise will trust the number more than it can bear, so the line says which kind of spread it is.
                 line!(
@@ -546,7 +572,16 @@ pub fn report_from(
         }), 78) {
         line!(out, "{line}");
     }
+}
 
+/// the contention free charge of every region the placement occupies.
+fn quiet_charge(
+    out: &mut String,
+    report: &Audit,
+    profile: &Profile,
+    characterisation: &Characterisation,
+    work: &Workload,
+) {
     line!(out);
     line!(out, "quiet charge");
     line!(out);
@@ -612,7 +647,19 @@ pub fn report_from(
             ""
         );
     }
+}
 
+/// the coefficients that name an object this binary does not carry.
+fn unattached(out: &mut String, report: &Audit) {
+    // an object another workload declares is not missing from the binary, so its coefficients are kept apart from the ones that name nothing.
+    if !report.other_workload.is_empty() {
+        line!(out);
+        line!(out, "coefficients for objects another workload declares");
+        line!(out);
+        for line in &report.other_workload {
+            line!(out, "  {line}");
+        }
+    }
     if !report.unattached.is_empty() {
         line!(out);
         line!(out, "coefficients this binary carries no object for");
@@ -621,8 +668,13 @@ pub fn report_from(
             line!(out, "  {line}");
         }
     }
+}
 
-    Ok(out)
+/// one paragraph folded by `wrap` and indented under the section it belongs to.
+fn paragraph(out: &mut String, text: &str, width: usize) {
+    for line in wrap(text, width) {
+        line!(out, "  {line}");
+    }
 }
 
 /// fold a sentence onto lines of at most `width`, since the terminal is read at eighty columns and nothing here is worth a horizontal scroll.
@@ -644,9 +696,9 @@ fn wrap(text: &str, width: usize) -> Vec<String> {
 }
 
 /// the image one term was measured on, abbreviated the way every note in this tree abbreviates one.
-fn measured_on(term: &laxity_core::cost::Term) -> String {
+fn measured_on(term: &laxity_core::cost::Term, audited: Option<&str>) -> String {
     match &term.source {
-        Some(source) => format!("image {}", &source.image_sha256[..8]),
+        Some(source) => image_against(&source.image_sha256, audited),
         None => "no source recorded".to_string(),
     }
 }

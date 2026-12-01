@@ -111,12 +111,29 @@ pub fn cost(
                 )
             })?;
 
+        // a coefficient that names a region was measured there and prices nothing elsewhere, and a region the profile does not declare is refused like an undeclared object, since it is a measurement filed against nothing.
+        let measured_in = match &coefficient.region {
+            Some(name) => Some(
+                regions
+                    .iter()
+                    .find(|region| &region.name == name)
+                    .map(|region| region.id)
+                    .ok_or_else(|| {
+                        format!(
+                            "characterisation coefficient {} x {}.{} names the region {name}, which the profile does not declare",
+                            coefficient.object, coefficient.requester, coefficient.endpoint
+                        )
+                    })?,
+            ),
+            None => None,
+        };
+
         let transactions = requester
             .transactions_per_second
             .map(|rate| rate * window_seconds);
 
         for region in placement.regions(regions) {
-            if region != requester.region {
+            if region != requester.region || measured_in.is_some_and(|id| id != region) {
                 continue;
             }
             let (low, high) = match (&coefficient.basis, transactions) {
@@ -330,6 +347,79 @@ mod tests {
         assert!((cost.terms[0].transactions.unwrap() - 25_600.0).abs() < 1e-6);
         assert!((cost.high - 0.116 * 25_600.0).abs() < 1e-6);
         assert!(cost.is_point_estimate());
+    }
+
+    fn measured_in(value: f64, region: &str) -> Characterisation {
+        Characterisation::from_toml(&format!(
+            "{HEADER}\n[[coefficient]]\nobject = \"stack\"\nrequester = \"gpdma1\"\nendpoint = \"data\"\nregion = \"{region}\"\nbasis = \"measured\"\nvalue = {value}\ncampaign = \"fixture\"\n"
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_coefficient_measured_in_another_region_charges_no_term() {
+        let in_sram1 = vec![Placement::new(
+            "stack",
+            3072,
+            ".bss",
+            Address::LinkTime(0x2000_f400),
+        )];
+        let cost = cost(
+            &in_sram1,
+            &[dma(1)],
+            &measured_in(0.020, "sram3"),
+            &regions(),
+            320_000,
+            160_000_000,
+        )
+        .unwrap();
+        assert!(cost.terms.is_empty(), "{:?}", cost.terms);
+
+        let in_sram3 = vec![Placement::new(
+            "stack",
+            3072,
+            ".bss",
+            Address::LinkTime(0x2005_7654),
+        )];
+        let cost = cost_of(&in_sram3, &[dma(3)], &measured_in(0.020, "sram3"));
+        assert_eq!(cost.terms.len(), 1);
+        assert_eq!(cost.terms[0].region, 3);
+    }
+
+    fn cost_of(
+        placements: &[Placement],
+        requesters: &[Requester],
+        characterisation: &Characterisation,
+    ) -> Cost {
+        cost(
+            placements,
+            requesters,
+            characterisation,
+            &regions(),
+            320_000,
+            160_000_000,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_coefficient_naming_a_region_the_profile_does_not_declare_is_an_error() {
+        let placements = vec![Placement::new(
+            "stack",
+            3072,
+            ".bss",
+            Address::LinkTime(0x2005_7654),
+        )];
+        let err = cost(
+            &placements,
+            &[dma(3)],
+            &measured_in(0.020, "sram9"),
+            &regions(),
+            320_000,
+            160_000_000,
+        )
+        .unwrap_err();
+        assert_eq!(err, "characterisation coefficient stack x gpdma1.data names the region sram9, which the profile does not declare");
     }
 
     #[test]

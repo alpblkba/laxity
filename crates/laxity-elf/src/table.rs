@@ -148,13 +148,12 @@ pub fn write_table(table: &ObjectTable, regions: &[Region], header: &[&str]) -> 
             .map(|label| quote(label))
             .collect();
         out.push_str(&format!("region_ids = [{}]\n", ids.join(", ")));
-        match entry.start_region {
-            Some(id) => out.push_str(&format!(
+        // an address outside every declared region is the absence of a start, and writing the key as a null would make it a value the parser then has to reject.
+        if let Some(id) = entry.start_region {
+            out.push_str(&format!(
                 "start_region = {}\n",
                 quote(&label_of(id, regions))
-            )),
-            // an address outside every declared region is the absence of a start, and writing the key as a null would make it a value the parser then has to reject.
-            None => {}
+            ));
         }
     }
     out

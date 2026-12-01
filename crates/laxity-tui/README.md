@@ -1,6 +1,6 @@
 # Laxity TUI
 
-`laxity-tui` is the operator surface for Laxity telemetry. It decodes the existing mixed ASCII and LX binary stream, records every received byte unchanged, adapts LX v2 records into a hardware-independent host model, and renders the resulting measurements without assigning terminal coordinates to the protocol or experiment layers.
+`laxity-tui` is the operator surface for Laxity telemetry. It decodes the existing mixed ASCII and LX binary stream, records every received byte unchanged, adapts LX records of wire versions 1 to 3 into a hardware-independent host model, and renders the resulting measurements without assigning terminal coordinates to the protocol or experiment layers.
 
 The default profile describes the measured B-U585I-IOT02A and STM32U585 backend. You can load another profile, but STM32U585 remains the only measured hardware backend. Generic host types and a synthetic target do not establish support for arbitrary hardware.
 
@@ -31,9 +31,9 @@ Press `m` to switch between the diagnostic dashboard and memory view. In memory 
 
 ## Host-side layers
 
-`TelemetryState` owns LX framing, CRC recovery, sequence accounting, session metadata, and ASCII recovery. `LxV2Adapter` is the only layer that understands the packed requester target and footprint index used by the STM32 experiment. It maps wire placements into `DeviceState`, where a placement range and a containing memory region remain separate objects.
+`TelemetryState` owns LX framing, CRC recovery, sequence accounting, session metadata, and ASCII recovery. `WireAdapter` is the only layer that understands the packed requester target and aggressor index used by the STM32 experiment. The firmware fills the index byte with a footprint index or a sweep point depending on the run, and the record does not say which, so the viewer shows it as an index and never converts it to a size. It maps wire placements into `DeviceState`, where a placement range and a containing memory region remain separate objects.
 
-LX v2 carries neither a device ID nor a requester ID. The operator selects the matching profile. The adapter names a requester only when that profile declares exactly one DMA requester; otherwise it keeps an explicit unknown LX requester ID instead of choosing between candidates.
+The wire format carries neither a device ID nor a requester ID. The operator selects the matching profile. The adapter names a requester only when that profile declares exactly one DMA requester; otherwise it keeps an explicit unknown LX requester ID instead of choosing between candidates.
 
 `MeasurementStore` retains at most 4,096 measurements per exact experiment cell and at most 1,024 cells. It exposes count, latest, mean, p50, p95, and p99 without growing for the lifetime of the process. A structural placement metadata change advances the host topology revision and starts fresh measurement windows, while repeated LX headers preserve the current windows.
 
@@ -41,7 +41,7 @@ LX v2 carries neither a device ID nor a requester ID. The operator selects the m
 
 ## Display semantics
 
-The dashboard preserves the existing exact-cell comparison. `latest` is one record. `cell p50` is the upper median for the current placement, requester target, and working set. `off p50` is the same placement with the controlled requester disabled. Every penalty uses that placement's own off baseline, and `observed best` appears only after each comparison placement has samples for the exact cell. It reports an observation, not a planner choice.
+The dashboard preserves the existing exact-cell comparison. `latest` is one record. `cell p50` is the upper median for the current placement, requester target, and aggressor index. `off p50` is the same placement with the controlled requester disabled. Every penalty uses that placement's own off baseline, and `observed best` appears only after each comparison placement has samples for the exact cell. It reports an observation, not a planner choice.
 
 `SAME REGION` means the workload placement and requester target map into the same profile memory region. `CROSS REGION` means they map into distinct logical regions. Neither label proves a physical bus path or freedom from contention. The measured `exec_cyc` window can contain both thread preemption and memory contention.
 
@@ -51,7 +51,7 @@ Stall and slack never fall back to zero. Stall remains unavailable when the sele
 
 ## Recording and source health
 
-Live serial and UDP sessions create a new `telemetry.bin` in the launch directory unless `--record PATH` is present. If that name already exists, the TUI chooses a timestamped name instead of appending. File replay does not record unless you request it. Use an absolute output path for automated collection.
+Live serial and UDP sessions create a new `recordings/telemetry.bin` under the launch directory, creating `recordings/` if it is missing, unless `--record PATH` is present. If that name already exists, the TUI chooses a timestamped name instead of appending. File replay does not record unless you request it. Use an absolute output path for automated collection.
 
 Live monitoring has no default time limit. `--duration SECONDS` gives UDP or serial collection a positive whole-second limit and closes the recorder normally. `--headless` prints every parser counter. A live headless run also requires `--duration`, since a machine-run receiver needs a bounded completion condition.
 

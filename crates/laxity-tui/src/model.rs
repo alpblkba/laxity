@@ -210,7 +210,7 @@ pub struct RequesterLoad {
     pub requester_id: RequesterId,
     pub target_placement_id: Option<PlacementId>,
     pub target_region_id: Option<MemoryRegionId>,
-    pub working_set_bytes: Option<u64>,
+    pub aggressor_index: Option<u8>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

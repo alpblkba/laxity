@@ -69,7 +69,7 @@ pub struct ExperimentState {
     pub inference_region_id: Option<MemoryRegionId>,
     pub requester_target: Option<Placement>,
     pub requester_label: Option<String>,
-    pub working_set_bytes: Option<u64>,
+    pub aggressor_index: Option<u8>,
     pub current: Option<Statistics>,
     pub baseline: Option<Statistics>,
     pub penalty: Option<Penalty>,
@@ -137,7 +137,7 @@ impl ExperimentState {
                 own_baseline_key.requester_id = None;
                 own_baseline_key.target_placement_id = None;
                 own_baseline_key.target_region_id = None;
-                own_baseline_key.working_set_bytes = None;
+                own_baseline_key.aggressor_index = None;
                 let statistics = measurements.statistics(&cell_key, SampleMetric::ExecutionCycles);
                 let own_baseline =
                     measurements.statistics(&own_baseline_key, SampleMetric::ExecutionCycles);
@@ -217,10 +217,10 @@ impl ExperimentState {
                 .as_ref()
                 .and_then(|load| device.device.requesters.get(&load.requester_id))
                 .map(|requester| requester.label.clone()),
-            working_set_bytes: measurement
+            aggressor_index: measurement
                 .requester
                 .as_ref()
-                .and_then(|load| load.working_set_bytes),
+                .and_then(|load| load.aggressor_index),
             requester_advanced: measurement
                 .requester
                 .as_ref()
@@ -260,16 +260,16 @@ fn relation(
 mod tests {
     use super::*;
     use crate::{
-        lx_v2::LxV2Adapter,
         measurement::MeasurementStore,
         model::{DeviceState, MetricSet, RequesterLoad},
         profile,
         telemetry::{LxHeader, LxPlacement, Metadata},
+        wire::WireAdapter,
     };
 
-    fn setup() -> (DeviceState, LxV2Adapter) {
+    fn setup() -> (DeviceState, WireAdapter) {
         let mut device = DeviceState::new(profile::stm32u585().unwrap());
-        let mut adapter = LxV2Adapter::default();
+        let mut adapter = WireAdapter::default();
         adapter.apply_header(
             &mut device,
             LxHeader {
@@ -326,7 +326,7 @@ mod tests {
             requester_id: "gpdma1".into(),
             target_placement_id: Some("lx-placement-1".into()),
             target_region_id: Some("sram1".into()),
-            working_set_bytes: Some(1024),
+            aggressor_index: Some(0),
         });
         store.observe(current.clone());
         for (seq, placement, exec) in [(5, "lx-placement-2", 102), (6, "lx-placement-3", 103)] {
@@ -355,7 +355,7 @@ mod tests {
             requester_id: "gpdma1".into(),
             target_placement_id: Some("lx-placement-98".into()),
             target_region_id: None,
-            working_set_bytes: None,
+            aggressor_index: None,
         });
         store.observe(current.clone());
 

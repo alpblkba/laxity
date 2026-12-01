@@ -475,10 +475,10 @@ fn fit(records: &[LxRecord], cyccnt_hz: u32, aggressor_region: u8) -> Result<Fit
     })
 }
 
-fn median(values: &mut Vec<u32>) -> f64 {
+fn median(values: &mut [u32]) -> f64 {
     values.sort_unstable();
     let mid = values.len() / 2;
-    if values.len() % 2 == 0 {
+    if values.len().is_multiple_of(2) {
         (values[mid - 1] as f64 + values[mid] as f64) / 2.0
     } else {
         values[mid] as f64
@@ -831,7 +831,7 @@ mod tests {
             flags: 0,
             aggressor_idx: ((point as u16) << 8) | 1,
             audio_halves: 0,
-            reserved: 0,
+            aggr_progress: 0,
         }
     }
 
@@ -844,8 +844,8 @@ mod tests {
         let k = 0.15;
         let mut records = vec![record(0, quiet, 0), record(0, quiet, 1)];
         let mut seq = 2;
-        for point in 1..=3usize {
-            let x = BW_XACTS[point] as f64 * window_s;
+        for (point, &xacts) in BW_XACTS.iter().enumerate().take(4).skip(1) {
+            let x = xacts as f64 * window_s;
             let loaded = (quiet as f64 + k * x).round() as u32;
             for _ in 0..3 {
                 records.push(record(point as u8, loaded, seq));
@@ -910,7 +910,7 @@ mod tests {
         let clamped = STRESS
             .replace("vwords=1024", "vwords=512")
             .replace("vpasses=8", "vpasses=16");
-        let refused = check_victim(cell, &[clamped.to_string()]).unwrap_err();
+        let refused = check_victim(cell, std::slice::from_ref(&clamped)).unwrap_err();
         assert!(refused.contains("vwords=512"), "{refused}");
         let none = check_victim(cell, &[]).unwrap_err();
         assert!(none.contains("no stress line"), "{none}");

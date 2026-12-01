@@ -8,7 +8,6 @@ use crate::{
     telemetry::{LxHeader, LxPlacement, LxRecord, Metadata, PLACEMENT_ALT_ADDR, PLACEMENT_CONTROL},
 };
 
-const FOOTPRINT_BYTES: [u64; 4] = [1024, 4096, 8192, 16_384];
 const WRAP_FLAG: u8 = 1 << 0;
 
 #[derive(Clone, Debug)]
@@ -17,7 +16,7 @@ struct PlacementBinding {
 }
 
 #[derive(Debug, Default)]
-pub struct LxV2Adapter {
+pub struct WireAdapter {
     structural_placements: Option<Vec<LxPlacement>>,
     structural_n_models: Option<u8>,
     bindings: BTreeMap<u8, PlacementBinding>,
@@ -25,7 +24,7 @@ pub struct LxV2Adapter {
     requester_id: Option<RequesterId>,
 }
 
-impl LxV2Adapter {
+impl WireAdapter {
     pub fn apply_header(&mut self, device: &mut DeviceState, header: LxHeader) -> bool {
         let n_models = header.metadata.n_models;
         self.metadata = Some(header.metadata);
@@ -90,7 +89,8 @@ impl LxV2Adapter {
             .map(|binding| binding.placement_id.clone())
             .unwrap_or_else(|| placement_id(raw.placement_id));
         let target_raw_id = (raw.aggressor_idx & 0xff) as u8;
-        let footprint_index = (raw.aggressor_idx >> 8) as usize;
+        // the high byte is an index the firmware chose, a sweep point or a footprint, and the record does not say which table it indexes, so it is carried as the index it is.
+        let aggressor_index = (raw.aggressor_idx >> 8) as u8;
         let requester = (target_raw_id != 0).then(|| {
             let target_placement_id = self
                 .bindings
@@ -108,7 +108,7 @@ impl LxV2Adapter {
                     .unwrap_or_else(|| RequesterId::new("lx-requester")),
                 target_placement_id,
                 target_region_id,
-                working_set_bytes: FOOTPRINT_BYTES.get(footprint_index).copied(),
+                aggressor_index: Some(aggressor_index),
             }
         });
         let stall_populated = self
@@ -126,7 +126,7 @@ impl LxV2Adapter {
                 execution_cycles: Some(raw.exec_cyc as u64),
                 cpu_cycles: (raw.cpu_cyc != 0).then_some(raw.cpu_cyc as u64),
                 stall_cycles: stall_populated.then_some(raw.stall_cyc as u64),
-                requester_progress: (target_raw_id != 0).then_some(raw.reserved as u64),
+                requester_progress: (target_raw_id != 0).then_some(raw.aggr_progress as u64),
             },
             counter_wrapped: raw.flags & WRAP_FLAG != 0,
         }
@@ -187,14 +187,14 @@ mod tests {
             flags: 0,
             aggressor_idx,
             audio_halves: 0,
-            reserved: 4,
+            aggr_progress: 4,
         }
     }
 
     #[test]
     fn alternate_and_control_placements_map_by_address_containment() {
         let mut device = DeviceState::new(profile::stm32u585().unwrap());
-        let mut adapter = LxV2Adapter::default();
+        let mut adapter = WireAdapter::default();
         adapter.apply_header(
             &mut device,
             header(
@@ -225,7 +225,7 @@ mod tests {
     #[test]
     fn packed_experiment_fields_stop_at_the_adapter_boundary() {
         let mut device = DeviceState::new(profile::stm32u585().unwrap());
-        let mut adapter = LxV2Adapter::default();
+        let mut adapter = WireAdapter::default();
         adapter.apply_header(
             &mut device,
             header(
@@ -241,14 +241,30 @@ mod tests {
         let load = measurement.requester.unwrap();
 
         assert_eq!(load.target_region_id, Some("sram3".into()));
-        assert_eq!(load.working_set_bytes, Some(16_384));
+        assert_eq!(load.aggressor_index, Some(3));
         assert_eq!(measurement.metrics.stall_cycles, None);
+    }
+
+    /// the high byte is whatever index the firmware packed, a sweep point or a footprint, so it reaches the viewer as that index and is never looked up in a table of sizes the run may not have used.
+    #[test]
+    fn the_high_byte_of_the_aggressor_field_is_carried_as_an_index() {
+        let mut device = DeviceState::new(profile::stm32u585().unwrap());
+        let mut adapter = WireAdapter::default();
+        adapter.apply_header(
+            &mut device,
+            header(vec![raw_placement(3, 0, "SRAM3", 0x2004_0000)], false),
+        );
+        let load = adapter
+            .adapt_record(&device, record(1, 0x0503))
+            .requester
+            .unwrap();
+        assert_eq!(load.aggressor_index, Some(5));
     }
 
     #[test]
     fn unknown_placements_remain_unknown_without_panicking() {
         let mut device = DeviceState::new(profile::stm32u585().unwrap());
-        let mut adapter = LxV2Adapter::default();
+        let mut adapter = WireAdapter::default();
         adapter.apply_header(&mut device, header(Vec::new(), false));
 
         let measurement = adapter.adapt_record(&device, record(99, 0x0063));
@@ -260,7 +276,7 @@ mod tests {
     #[test]
     fn repeated_headers_do_not_advance_the_device_revision() {
         let mut device = DeviceState::new(profile::stm32u585().unwrap());
-        let mut adapter = LxV2Adapter::default();
+        let mut adapter = WireAdapter::default();
         let header = header(vec![raw_placement(1, 0, "SRAM1", 0x2000_2000)], false);
 
         assert!(adapter.apply_header(&mut device, header.clone()));
@@ -281,7 +297,7 @@ mod tests {
                 kind: RequesterKind::Dma,
             },
         );
-        let mut adapter = LxV2Adapter::default();
+        let mut adapter = WireAdapter::default();
         adapter.apply_header(
             &mut device,
             header(vec![raw_placement(1, 0, "SRAM1", 0x2000_2000)], false),
@@ -301,7 +317,7 @@ mod tests {
     #[test]
     fn stall_cycles_require_both_wire_availability_and_population() {
         let mut device = DeviceState::new(profile::stm32u585().unwrap());
-        let mut adapter = LxV2Adapter::default();
+        let mut adapter = WireAdapter::default();
         adapter.apply_header(
             &mut device,
             header(vec![raw_placement(1, 0, "SRAM1", 0x2000_2000)], true),

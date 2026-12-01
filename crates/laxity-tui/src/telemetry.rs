@@ -73,7 +73,7 @@ pub struct LxRecord {
     pub flags: u8,
     pub aggressor_idx: u16,
     pub audio_halves: u16,
-    pub reserved: u32,
+    pub aggr_progress: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -263,7 +263,7 @@ impl TelemetryState {
             return true;
         }
 
-        for chunk in payload.chunks_exact(RECORD_SIZE) {
+        for chunk in payload.as_chunks::<RECORD_SIZE>().0 {
             let record = LxRecord {
                 seq: u32_at(chunk, 0),
                 release_cyc: u32_at(chunk, 4),
@@ -275,7 +275,7 @@ impl TelemetryState {
                 flags: chunk[23],
                 aggressor_idx: u16_at(chunk, 24),
                 audio_halves: u16_at(chunk, 26),
-                reserved: u32_at(chunk, 28),
+                aggr_progress: u32_at(chunk, 28),
             };
 
             if self

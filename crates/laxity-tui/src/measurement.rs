@@ -29,7 +29,7 @@ pub struct CellKey {
     pub requester_id: Option<RequesterId>,
     pub target_placement_id: Option<PlacementId>,
     pub target_region_id: Option<MemoryRegionId>,
-    pub working_set_bytes: Option<u64>,
+    pub aggressor_index: Option<u8>,
 }
 
 impl CellKey {
@@ -42,7 +42,7 @@ impl CellKey {
             requester_id: requester.map(|load| load.requester_id.clone()),
             target_placement_id: requester.and_then(|load| load.target_placement_id.clone()),
             target_region_id: requester.and_then(|load| load.target_region_id.clone()),
-            working_set_bytes: requester.and_then(|load| load.working_set_bytes),
+            aggressor_index: requester.and_then(|load| load.aggressor_index),
         }
     }
 
@@ -51,7 +51,7 @@ impl CellKey {
         key.requester_id = None;
         key.target_placement_id = None;
         key.target_region_id = None;
-        key.working_set_bytes = None;
+        key.aggressor_index = None;
         key
     }
 
@@ -261,7 +261,7 @@ mod tests {
             requester_id: "copy".into(),
             target_placement_id: Some("target".into()),
             target_region_id: Some("memory-a".into()),
-            working_set_bytes: Some(1024),
+            aggressor_index: Some(0),
         });
         first.metrics.requester_progress = Some(1);
         store.observe(first.clone());

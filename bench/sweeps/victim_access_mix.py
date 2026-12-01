@@ -21,7 +21,6 @@ pointer or the stack pointer.
 import argparse
 import re
 import subprocess
-import sys
 
 # a memory referencing instruction, with its base register. the read loop is compiled at -O0 and uses only these forms, and anything else is reported rather than silently dropped.
 MEM = re.compile(r"^\s*(?P<addr>[0-9a-f]+):\s+(?:[0-9a-f]{4}\s)+\s*"
@@ -35,20 +34,20 @@ def disassemble(elf, symbol):
     out = subprocess.run(["arm-none-eabi-objdump", "-d", elf],
                          capture_output=True, text=True, check=True).stdout
     lines = out.splitlines()
-    start = next(i for i, l in enumerate(lines) if l.endswith("<%s>:" % symbol))
+    start = next(i for i, line in enumerate(lines) if line.endswith("<%s>:" % symbol))
     body = []
-    for l in lines[start + 1:]:
-        if not l.strip():
+    for line in lines[start + 1:]:
+        if not line.strip():
             break
-        body.append(l)
+        body.append(line)
     return body
 
 
 def classify(body):
     """(address, is_stack) for every memory referencing instruction."""
     out = []
-    for l in body:
-        m = MEM.match(l)
+    for line in body:
+        m = MEM.match(line)
         if not m:
             continue
         rest = m.group("rest")
@@ -69,8 +68,8 @@ def classify(body):
 def loops(body):
     """the inner and outer loop ranges, from the two backward branches."""
     back = []
-    for l in body:
-        m = BRANCH.match(l)
+    for line in body:
+        m = BRANCH.match(line)
         if not m:
             continue
         a, t = int(m.group("addr"), 16), int(m.group("t"), 16)

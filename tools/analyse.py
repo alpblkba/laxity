@@ -82,7 +82,7 @@ def entry(run_dir, allow_simulated=False):
     build = read_kv(run_dir / "build.txt")
     run = read_kv(run_dir / "run.txt")
     commit = (run_dir / "commit.txt").read_text().strip()
-    dirty = [l for l in (run_dir / "dirty.txt").read_text().splitlines() if l.strip()]
+    dirty = [line for line in (run_dir / "dirty.txt").read_text().splitlines() if line.strip()]
 
     missing = [f for f in REQUIRED_BUILD if not build.get(f)]
     if missing:
@@ -180,7 +180,7 @@ def entry(run_dir, allow_simulated=False):
 
     controls, alts, control_floor = [], [], 0
     for label, st in stats.items():
-        base_label = next((l for l in stats if l == group(label) and l != label), None)
+        base_label = next((other for other in stats if other == group(label) and other != label), None)
         if base_label is None:
             continue
         delta = st["median"] - stats[base_label]["median"]
@@ -255,7 +255,7 @@ def entry(run_dir, allow_simulated=False):
         lines.append("")
 
     floor = max((abs(d) for _, _, d, _ in controls), default=0)
-    primaries = {l: st for l, st in stats.items() if not st["control"] and not st["alt_addr"]}
+    primaries = {name: st for name, st in stats.items() if not st["control"] and not st["alt_addr"]}
     if primaries:
         ref = min(st["median"] for st in primaries.values())
         spread = max(st["median"] for st in primaries.values()) - ref

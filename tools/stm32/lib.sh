@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # shared helpers for the scripts in this directory. sourced, never executed.
 #
 # it sets no shell options, so whatever the caller put in its own set line stays in force. the scripts here do not agree on those: doctor.sh runs without -e because it reports every problem it finds rather than stopping at the first.

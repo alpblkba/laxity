@@ -192,7 +192,6 @@ def dma_fit(cap):
     pts = [(DMAT_XACTS[r["point"]], r["median"]) for r in cap["rows"] if r["point"] in DMAT_XACTS]
     if len(pts) < 2:
         return None, None
-    n = len(pts)
     mx = st.mean(x for x, _ in pts)
     my = st.mean(y for _, y in pts)
     sxy = sum((x - mx) * (y - my) for x, y in pts)
@@ -265,8 +264,7 @@ def main():
               and c["kv"].get("experiment", "") in
               ("default-off", "default-on", "placed-off", "placed-on")]
     if paired:
-        # the standard point of the bandwidth sweep and the two above it. the on captures run the whole sweep, so all three come out of the same captures.
-        ON_POINTS = (3, 4, 5)
+        # the standard point of the bandwidth sweep. the on captures run the whole sweep, so this point comes out of the same captures as the rest of it.
         ON_POINT = 3
         hz = paired[0]["cyccnt_hz"]
         window = 0.032 * hz          # the audio half buffer, 512 samples at 16 kHz
@@ -444,7 +442,7 @@ def main():
             diffs.append((vp, loads, m3 - m1))
         if len(diffs) >= 3:
             ys = [d for _, _, d in diffs]
-            xs = [l for _, l, _ in diffs]
+            xs = [loads for _, loads, _ in diffs]
             const = sum(ys) / len(ys)
             k = sum(x * y for x, y in zip(xs, ys)) / sum(x * x for x in xs)
             mx = sum(xs) / len(xs)

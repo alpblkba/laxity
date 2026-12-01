@@ -1,8 +1,8 @@
 # laxity, the operator command
 
-One command that finds the board, works out which profile describes it, and drives the scripts already in `tools/`. Every subcommand is a wrapper: the build, the flash, the capture and the analysis all stay where they were, so there is one definition of each and this cannot drift away from it.
+`laxity` is one command that finds the board, works out which profile describes it, audits placements and drives the scripts already in `tools/`. The binary built from `crates/laxity` owns `audit`, `console`, `characterise` and `tui`. Every other subcommand is handed to the Python script `tools/laxity` untouched, so the build, the flash, the capture and the analysis keep one definition each and the command cannot drift away from them.
 
-Python 3, standard library only. No virtual environment and nothing to install.
+The binary needs a Rust toolchain to build. The script needs Python 3 and the standard library only, with no virtual environment and nothing to install.
 
 ## Install
 
@@ -10,7 +10,7 @@ Python 3, standard library only. No virtual environment and nothing to install.
 ./tools/install.sh
 ```
 
-That symlinks `tools/laxity` into `~/.local/bin/laxity`. It asks before replacing anything already there, and if `~/.local/bin` is not on your PATH it prints the line to add and leaves your shell rc file alone. A symlink rather than a copy, because `laxity` resolves the link to find the repository.
+That builds the binary with `cargo install --path crates/laxity` into `~/.local/bin`, or under `$LAXITY_BIN_DIR` when you set it, and replaces any binary already there. If that directory is not on your PATH it prints the line to add and leaves your shell rc file alone. The script is not installed: the binary looks for it next to itself, then at `tools/laxity` under the current directory, then at `$LAXITY_PYTHON`, because two installed copies would leave it guessing which one is current.
 
 Then check the machine:
 
@@ -21,32 +21,35 @@ laxity doctor
 ## Subcommands
 
 ```
-laxity doctor              toolchain check, then the boards attached
-laxity boards              each board: serial number, serial port, matching profile
-laxity build               build the firmware
-laxity flash               flash the built firmware
-laxity capture             record a telemetry run, --seconds and --out
-laxity analyse [capture]   turn a capture into RESULTS.md, newest if you name none
-laxity run                 build, flash, capture, analyse, in one go
-laxity tui                 the live viewer, or --file to read a capture back
-laxity sim <scenario>      play a scenario from the simulator into the viewer
-laxity audit [laxity.toml] audit declared memory placement without a board
-laxity wifi                put the board on a network and report what actually worked
+laxity audit                 price what laxity.toml declares, found by walking up from here
+laxity audit <elf> <profile> <characterisation> [laxity.toml] [image-sha256]
+laxity tui                   the live viewer, or --file to read a capture back
+laxity characterise          measure one coefficient cell and print the TOML to paste
+laxity console <keys>        send console keys to the board and report what it became
+laxity doctor                toolchain check, then the boards attached
+laxity boards                each board: serial number, serial port, matching profile
+laxity build                 build the firmware
+laxity flash                 flash the built firmware
+laxity capture               record a telemetry run, --seconds and --out
+laxity analyse [capture]     turn a capture into RESULTS.md, newest if you name none
+laxity run                   build, flash, capture, analyse, in one go
+laxity sim <scenario>        play a scenario from the simulator into the viewer
+laxity wifi                  put the board on a network and report what actually worked
 ```
 
-Only `run`, `capture`, `flash`, `tui` and `wifi` need a board. Everything else, including `sim`, `analyse` and `tui --file`, runs on the host alone.
+`--help` prints the same split, and `--dry-run` placed before a subcommand checks its arguments without touching the board or a file. Only `run`, `capture`, `flash`, `console`, `characterise`, `wifi` and `tui` on a serial port need a board. Everything else, including `sim`, `analyse` and `tui --file`, runs on the host alone.
 
 ## Audit
 
-`laxity audit` reads the declared workloads, objects and requester endpoints from `laxity.toml`, resolves their addresses and sizes from the linker map, and evaluates them against the platform topology and its measured characterisation. Pass a config path when `laxity.toml` is not in the current directory.
+`laxity audit` reads the declared workloads, objects and requester endpoints from `laxity.toml`, resolves their addresses and sizes from the ELF symbol table, or from the committed object table when no binary has been built, and prices them against the platform topology and its measured characterisation. With no arguments it finds `laxity.toml` by walking up from the current directory. With arguments it takes the ELF, the profile and the characterisation, then optionally the config and the hash of the audited image.
 
-The command does not discover objects; it reads `laxity.toml`. It does not apply a plan, and no command does that yet. It does not measure the target; `laxity characterise` does that. It does not resolve placement below a region.
+The command does not discover objects, since it reads only what `laxity.toml` declares. It does not apply a plan, and no command does that yet. It does not measure the target, which is what `laxity characterise` is for. It does not resolve placement below a region.
 
-The characterisation is separate from the topology in `profiles/<platform>.characterisation.toml`. A measured coefficient is a point estimate for that platform. A borrowed coefficient must carry a range and is reported as order of magnitude only. A missing coefficient or transaction rate stays `unknown`.
+The characterisation sits apart from the topology, in `profiles/<platform>.characterisation.toml`. A measured coefficient is a point estimate for the firmware image of the campaign it names, and the audit names that image when it prices a different one. A declared or bounded coefficient says so, a borrowed coefficient must carry a range and is reported as order of magnitude only, and a missing coefficient or transaction rate stays `unknown`. A coefficient that names a region prices only an overlap in that region.
 
 ## Choosing between boards
 
-Every command that touches a board takes `--board <serial>`. With one board attached you are never asked. With several and no `--board`, you get a numbered list and pick one, and the choice is passed to the scripts as `LAXITY_STLINK_SN`, which is the variable they already use to narrow themselves to one probe. The viewer is started on the chosen port, so there is no board picker inside it.
+The board subcommands the script runs take `--board <serial>`. With one board attached you are never asked. With several and no `--board`, you get a numbered list and pick one, and the choice is passed to the scripts as `LAXITY_STLINK_SN`, which is the variable they already use to narrow themselves to one probe. The binary's own `tui`, `console` and `characterise` take no `--board`. They read `LAXITY_PORT`, then `LAXITY_STLINK_SN`, and refuse to choose when several ST-LINK ports match, so set one of the two when more than one board is attached.
 
 With no board attached, the command tells you what it looked for: ST-LINK probes in `STM32_Programmer_CLI -l`, and a serial port matching `/dev/cu.usbmodem*` on macOS or `/dev/ttyACM*` on Linux.
 

@@ -15,8 +15,8 @@ end
 
 subgraph CHARGES["Bank-level charges"]
     direction LR
-    DATA_COST["One data charge per bank<br/>One object or several"]
-    DESC_COST["Descriptor fetch charge<br/>A separate term"]
+    DATA_COST["One data charge per object<br/>for each bank it occupies"]
+    DESC_COST["Descriptor fetch charge<br/>A separate term,<br/>keyed by the bank the page sits in"]
 end
 
 WITHIN["Move within a bank<br/>The charge stays the same"]

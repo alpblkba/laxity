@@ -12,7 +12,7 @@ This directory holds this README and no implementation. The node below is a desi
 
 Hard tenants are RTOS threads rather than Laxity jobs, since Laxity rejects hard criticality for inference and does not pretend to schedule the acquisition path.
 
-The firmware does not do this yet. `firmware/stm32u585/Src/app_threadx.c` creates one measurement thread at ThreadX priority 15, an export thread at 20 and a network thread at 12, and it polls the microphone and the IMU inline from the measurement thread rather than running either as a tenant of its own.
+The firmware runs part of this design. `firmware/stm32u585/Src/app_threadx.c` creates the measurement thread at ThreadX priority 15, the audio thread at 13, the IMU thread at 14 and the export thread at 20, plus a network thread at 12 when `LAXITY_NET_ENABLE` is set, so acquisition preempts inference and not the other way round.
 
 The acquisition deadline follows from the acquisition path rather than being chosen.
 
@@ -27,7 +27,7 @@ The CPU has to finish a half buffer before circular DMA overwrites it. Missing t
 
 What this node would show is that adding inference to the acquisition path costs that path its windows, and it does not show it. `RESULTS.md` carries no measurement of a lost window or an overrun, and the placement results it does carry are inference execution cycles under bus contention from a mem2mem channel.
 
-The instrument for that measurement is half built. `qos_audio_buffers` in `platform/stm32u5/audio.c` counts the half buffers the poll has folded and the firmware prints it on the sensors status line, so the halves a run loses can be counted against the halves it should have seen. There is no interrupt on half completion: `platform/stm32u5/audio.h` records that a handler firing every half buffer would land inside measured inference windows and add cycles that have nothing to do with the bus. The latency of a late service therefore cannot be read, only the count of what was lost, and that count misses a half overwritten within one buffer period, since the two completion flags are sticky and a third completion sets a bit that is already set.
+The instrument for that measurement is built and has not run on the board. `qos_audio_buffers` in `platform/stm32u5/audio.c` counts the half buffers the audio thread has folded, every record carries that count in `audio_halves` under wire version 3, and `tools/analyse.py` turns consecutive counts into halves lost against the period the part really fills at. `bench/sweeps/audio_loss_run.sh` pairs a capture with inference running against one without, and it has never been executed. There is no interrupt on half completion: `platform/stm32u5/audio.h` records that a handler firing every half buffer would land inside measured inference windows and add cycles that have nothing to do with the bus. The latency of a late service therefore cannot be read, only the count of what was lost, and that count misses a half overwritten within one buffer period, since the two completion flags are sticky and a third completion sets a bit that is already set.
 
 Audio earns its place without an audio model, since it is a realistic DMA-driven competing workload.
 

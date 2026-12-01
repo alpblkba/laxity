@@ -2,7 +2,7 @@ flowchart TB
 
 subgraph INPUTS["Audit inputs"]
     direction LR
-    ELF["ELF"]
+    ELF["ELF or<br/>committed object table"]
     PROFILE["Platform profile<br/>Region map + clock"]
     CONFIG["Application config<br/>Requesters, window, deadline"]
     CHAR["Characterisation<br/>Coefficients + provenance"]
@@ -10,25 +10,27 @@ end
 
 subgraph AUDIT["Placement and overlap"]
     direction TB
-    SYMBOLS["Read the symbol table"]
+    SYMBOLS["Read the placed objects"]
     MAP["Map each object<br/>to every bank it touches"]
     OVERLAP["Find object/requester<br/>bank overlaps"]
-    LOOKUP["Look up each coefficient"]
+    LOOKUP["Look up each coefficient<br/>by object, requester,<br/>endpoint and region"]
 end
 
-subgraph ORIGIN["One provenance label per coefficient"]
+subgraph ORIGIN["One basis per coefficient"]
     direction LR
-    MEASURED["Measured on this part"]
+    MEASURED["Measured<br/>on a named campaign image"]
+    BOUNDED["Declared or bounded"]
     BORROWED["Borrowed from another part<br/>Order of magnitude only"]
     MEAN["Mean across configurations"]
     UNKNOWN["Unmeasured"]
-    MEASURED ~~~ BORROWED ~~~ MEAN ~~~ UNKNOWN
+    MEASURED ~~~ BOUNDED ~~~ BORROWED ~~~ MEAN ~~~ UNKNOWN
 end
 
 subgraph OUTPUTS["Audit output"]
     direction LR
     PLACEMENT["Placement table"]
-    PRICE["Price per overlap<br/>with its provenance label"]
+    PRICE["Price per overlap<br/>with its basis, and its image<br/>when that is not the audited one"]
+    CANDIDATES["Cost per candidate region<br/>for an object placed at run time"]
     TOTAL["Total against deadline<br/>Explicitly a lower bound<br/>if any term is unmeasured"]
 end
 
@@ -42,6 +44,7 @@ CHAR --> LOOKUP
 LOOKUP --> ORIGIN
 MAP --> PLACEMENT
 ORIGIN --> PRICE
+ORIGIN --> CANDIDATES
 PRICE --> TOTAL
 
 style INPUTS fill:#DCEFFF,stroke:#69A9DB,stroke-width:1.7px,color:#17212B
@@ -52,6 +55,7 @@ style OUTPUTS fill:#DCEFFF,stroke:#69A9DB,stroke-width:1.7px,color:#17212B
 classDef input fill:#F8FAFC,stroke:#94A3B8,color:#334155,stroke-width:1.4px;
 classDef process fill:#E8FAFC,stroke:#49AEB7,color:#17212B,stroke-width:1.6px;
 classDef measured fill:#EDF9F1,stroke:#65AD79,color:#17251B,stroke-width:1.6px;
+classDef bounded fill:#F5F9FC,stroke:#8FAFC7,color:#17212B,stroke-width:1.6px;
 classDef borrowed fill:#FFF5DF,stroke:#D7A249,color:#2B2418,stroke-width:1.6px;
 classDef mean fill:#F2EEFF,stroke:#9276D8,color:#211A32,stroke-width:1.6px;
 classDef unknown fill:#FFF0EE,stroke:#D9776A,color:#3A201C,stroke-width:1.6px;
@@ -60,10 +64,11 @@ classDef result fill:#EAF4FF,stroke:#5B9BD5,color:#17212B,stroke-width:1.6px;
 class ELF,PROFILE,CONFIG,CHAR input;
 class SYMBOLS,MAP,OVERLAP,LOOKUP process;
 class MEASURED measured;
+class BOUNDED bounded;
 class BORROWED borrowed;
 class MEAN mean;
 class UNKNOWN unknown;
-class PLACEMENT,PRICE,TOTAL result;
+class PLACEMENT,PRICE,CANDIDATES,TOTAL result;
 
 linkStyle default stroke:#547896,stroke-width:2.4px;
-linkStyle 0,1,2 stroke:none,stroke-width:0;
+linkStyle 0,1,2,3 stroke:none,stroke-width:0;

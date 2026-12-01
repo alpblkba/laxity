@@ -1,11 +1,7 @@
 # Isolation kernels
 
-`axpy_u8` and `conv1d_i16_valid` come from the course benchmark work and have golden outputs, which is what makes the dead-code-elimination check possible.
+`null_probe` measures the measurement: the cycles between two cycle counter reads with nothing between them, and the cycles one record takes through the telemetry ring. It runs first in every sweep over 128 samples, and its median and p99 travel in the telemetry header, so a placement effect of a few hundred cycles can be told apart from the cost of looking.
 
-`rfft_f32` is CMSIS-DSP and represents the real acquisition-side cost.
+`read_loop` is a bare CPU read loop, the victim for questions about the memory system rather than about inference. Inference issues a number of loads that depends on the weights and the layer boundaries, so a curve drawn from it mixes the shape of the contention with the shape of the model, while this loop issues a known number of loads over a fixed buffer. Its default buffer is 4 KB, one arena alignment, and which of the two victims runs is chosen at run time from the same image.
 
-`pointer_chase` uses dependent loads and exposes latency rather than bandwidth. `stream_rw` is sequential and exposes bandwidth and arbitration.
-
-`null_probe` measures the measurement. Run it first in every sweep.
-
-Each kernel takes the region its working set lives in as a parameter, so the same binary covers every region.
+Neither kernel includes a vendor header, and `./tools/check-layering.sh` holds them to that.

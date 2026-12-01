@@ -43,7 +43,7 @@ silence MILLISECONDS
 placements PLACEMENT_SET
 ```
 
-`TARGET` is the placement identifier packed into the low byte of the LX v2 `aggressor_idx`. `FOOTPRINT` is its high-byte index, where the current experiment uses 0, 1, 2 and 3 for 1 KiB, 4 KiB, 8 KiB and 16 KiB. This encoding stays at the LX v2 boundary.
+`TARGET` is the region id packed into the low byte of `aggressor_idx`, the region the aggressor's buffers sit in, with zero meaning no aggressor. `FOOTPRINT` is the high byte. The firmware fills that byte with a footprint index or a sweep point depending on the run, so the viewer shows it as an index and the scenario value reaches it unchanged. The simulator runs the production writer, so its stream carries the wire version in `include/qos/telemetry.h`, currently 3.
 
 `overflow` fills the real 32-record telemetry ring before draining it, so target-drop accounting comes from production code. `crc_next` corrupts the next batch after production framing. `gap_next` discards one complete drain after sequence numbers have advanced, which represents transport loss rather than a target drop. `silence` delays only live UDP output because a byte file cannot encode idle time.
 

@@ -146,7 +146,8 @@ impl TelemetryState {
             let body = pos + FRAME_OVERHEAD;
             let frame_end = body + payload_len;
 
-            if !matches!(version, 1 | 2) || !matches!(frame_type, 0 | 1) {
+            // version 3 gave the record's spare two bytes a meaning, the folded audio half count, and changed no size, no offset and nothing in the header, so it parses exactly as 2 does. the firmware bumped to 3 and this gate was not moved with it, which made every frame of a version 3 stream a rejected candidate and left the reader reporting a capture with no header frame while the Python parser read the same bytes without complaint.
+            if !matches!(version, 1..=3) || !matches!(frame_type, 0 | 1) {
                 self.reject_candidate(pos, &mut delta);
                 pos += 1;
                 continue;
@@ -217,11 +218,11 @@ impl TelemetryState {
             n_placements,
             n_models: payload[18],
             record_size: payload[19],
-            null_read_median: (version == 2).then(|| u32_at(payload, 20)),
-            null_read_p99: (version == 2).then(|| u32_at(payload, 24)),
-            null_push_median: (version == 2).then(|| u32_at(payload, 28)),
-            null_push_p99: (version == 2).then(|| u32_at(payload, 32)),
-            null_n: (version == 2).then(|| u16_at(payload, 36)),
+            null_read_median: (version >= 2).then(|| u32_at(payload, 20)),
+            null_read_p99: (version >= 2).then(|| u32_at(payload, 24)),
+            null_push_median: (version >= 2).then(|| u32_at(payload, 28)),
+            null_push_p99: (version >= 2).then(|| u32_at(payload, 32)),
+            null_n: (version >= 2).then(|| u16_at(payload, 36)),
         };
         self.stats.dropped = self.stats.dropped.max(u32_at(payload, 12));
 

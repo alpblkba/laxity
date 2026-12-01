@@ -4,10 +4,7 @@
 
 #include "stm32u5xx_hal.h"
 
-/* the 2D addressing channels, in the order they are taken. the channel count knob takes a prefix
- * of this list, so the one channel case is always channel 12 and the two channel case is always
- * 12 and 13, which keeps the comparison between counts from also being a comparison between
- * different channels. */
+// the 2D addressing channels, in the order they are taken. the channel count knob takes a prefix of this list, so the one channel case is always channel 12 and the two channel case is always 12 and 13, which keeps the comparison between counts from also being a comparison between different channels.
 static DMA_Channel_TypeDef *const s_instances[QOS_STRESS_MAX_CHANNELS] = {
     GPDMA1_Channel12, GPDMA1_Channel13, GPDMA1_Channel14, GPDMA1_Channel15,
 };
@@ -16,32 +13,24 @@ static DMA_HandleTypeDef s_ch[QOS_STRESS_MAX_CHANNELS];
 static DMA_QListTypeDef  s_queue[QOS_STRESS_MAX_CHANNELS];
 static DMA_NodeTypeDef   s_node_static[QOS_STRESS_MAX_CHANNELS];
 
-/* the nodes the hardware reads. the queue beside them is a software structure the DMA never
- * fetches, so only this one moves when the descriptor region changes. */
+// the nodes the hardware reads. the queue beside them is a software structure the DMA never fetches, so only this one moves when the descriptor region changes.
 static DMA_NodeTypeDef  *s_node = s_node_static;
 
 static TIM_HandleTypeDef s_tim;
 
-/* the linked list mode the channels are currently initialised in.
- *
- * HAL_DMAEx_List_LinkQ refuses a queue with no first circular node when the channel is in circular
- * mode, which is stm32u5xx_hal_dma_ex.c under "check circularity compatibility". the sweeps need
- * circular and the one shot needs normal, so the mode follows whichever is being set up. */
+// the linked list mode the channels are currently initialised in.
+// HAL_DMAEx_List_LinkQ refuses a queue with no first circular node when the channel is in circular mode, which is stm32u5xx_hal_dma_ex.c under "check circularity compatibility". the sweeps need circular and the one shot needs normal, so the mode follows whichever is being set up.
 static uint32_t s_ll_mode = DMA_LINKEDLIST_CIRCULAR;
 
-static uint32_t s_completions;
+static uint32_t s_tc_seen;
 static uint8_t  s_active;
 static bool     s_ready;
 static bool     s_running;
 
-/* TIM2 counts at the timer clock and raises TRGO on update, which is the trigger the channels
- * wait for. it is not otherwise used by this project and CubeMX does not initialise it, so
- * claiming it here takes nothing away. */
+// TIM2 counts at the timer clock and raises TRGO on update, which is the trigger the channels wait for. it is not otherwise used by this project and CubeMX does not initialise it, so claiming it here takes nothing away.
 static uint32_t timer_hz(void)
 {
-    /* the APB1 timer clock is the bus clock when the APB prescaler is 1 and twice it otherwise.
-     * both frequencies are read back from RCC rather than assumed from SYSCLK, so a clock tree
-     * that did not take produces a wrong trigger rate visibly instead of silently. */
+    // the APB1 timer clock is the bus clock when the APB prescaler is 1 and twice it otherwise. both frequencies are read back from RCC rather than assumed from SYSCLK, so a clock tree that did not take produces a wrong trigger rate visibly instead of silently.
     uint32_t hclk = HAL_RCC_GetHCLKFreq();
     uint32_t pclk = HAL_RCC_GetPCLK1Freq();
     return (pclk == hclk) ? pclk : (pclk * 2u);
@@ -52,8 +41,7 @@ static bool trigger_start(uint32_t hz)
     TIM_MasterConfigTypeDef master = {0};
     uint32_t ticks;
 
-    /* ungated and armed both leave TIM2 alone. ungated masks the trigger in the node so the channel
-     * runs flat out, and armed selects a trigger from a timer this function never starts. */
+    // ungated and armed both leave TIM2 alone. ungated masks the trigger in the node so the channel runs flat out, and armed selects a trigger from a timer this function never starts.
     if (hz == 0u || hz == QOS_STRESS_TRIGGER_ARMED) {
         return true;
     }
@@ -156,8 +144,7 @@ static uint32_t width_dst(uint8_t width)
 uint32_t qos_stress_bytes_per_s(const qos_stress_cfg_t *cfg)
 {
     if (cfg->trigger_hz == 0u || cfg->trigger_hz == QOS_STRESS_TRIGGER_ARMED) {
-        /* ungated means the rate is whatever the matrix allows and is not declared. armed means
-         * there is no traffic at all, and both are wrong to report as a number. */
+        // ungated means the rate is whatever the matrix allows and is not declared. armed means there is no traffic at all, and both are wrong to report as a number.
         return 0u;
     }
     return cfg->block_bytes * cfg->trigger_hz * (uint32_t)cfg->channels;
@@ -171,12 +158,8 @@ uint32_t qos_stress_xacts_per_s(const qos_stress_cfg_t *cfg)
     return (cfg->block_bytes / cfg->width) * cfg->trigger_hz * (uint32_t)cfg->channels;
 }
 
-/* how far a block walks in address space, which is what has to fit in the buffer.
- *
- * with a stride the address advances by width + stride per transaction, so a block of the same
- * byte count covers more memory. the caller's window has to hold that reach and not merely the
- * byte count, and getting this wrong would have the aggressor writing outside its region while
- * every liveness check still passed. */
+// how far a block walks in address space, which is what has to fit in the buffer.
+// with a stride the address advances by width + stride per transaction, so a block of the same byte count covers more memory. the caller's window has to hold that reach and not merely the byte count, and getting this wrong would have the aggressor writing outside its region while every liveness check still passed.
 static uint32_t block_reach(const qos_stress_cfg_t *cfg)
 {
     uint32_t xacts = cfg->block_bytes / cfg->width;
@@ -191,15 +174,14 @@ bool qos_stress_start(uint32_t base, uint32_t span, const qos_stress_cfg_t *cfg)
     if (cfg->channels == 0u || cfg->channels > QOS_STRESS_MAX_CHANNELS) { return false; }
     if (cfg->width != 1u && cfg->width != 2u && cfg->width != 4u) { return false; }
     if (cfg->block_bytes == 0u || (cfg->block_bytes % cfg->width) != 0u) { return false; }
-    /* the hardware field is signed and bounded at 8191, and a value it would truncate has to be
-     * refused rather than silently reduced to something nobody asked for. */
+    // the hardware field is signed and bounded at 8191, and a value it would truncate has to be refused rather than silently reduced to something nobody asked for.
     if (cfg->stride > 8191u) { return false; }
 
     qos_stress_stop();
     if (!ensure_ll_mode(DMA_LINKEDLIST_CIRCULAR)) { return false; }
 
     reach = block_reach(cfg);
-    /* two buffers per channel, source and destination, both inside the caller's window. */
+    // two buffers per channel, source and destination, both inside the caller's window.
     per_channel = 2u * reach;
     if (per_channel == 0u || (per_channel * cfg->channels) > span) { return false; }
 
@@ -210,9 +192,7 @@ bool qos_stress_start(uint32_t base, uint32_t span, const qos_stress_cfg_t *cfg)
         uint32_t src = base + (i * per_channel);
         uint32_t dst = src + reach;
 
-        /* a 2D node in every case, including stride zero. keeping the node type constant across
-         * the sweeps means the stride axis moves one field rather than changing the kind of
-         * descriptor the channel executes. */
+        // a 2D node in every case, including stride zero. keeping the node type constant across the sweeps means the stride axis moves one field rather than changing the kind of descriptor the channel executes.
         node.NodeType = DMA_GPDMA_2D_NODE;
 
         node.Init.Request          = DMA_REQUEST_SW;
@@ -232,8 +212,7 @@ bool qos_stress_start(uint32_t base, uint32_t span, const qos_stress_cfg_t *cfg)
         node.DataHandlingConfig.DataAlignment = DMA_DATA_RIGHTALIGN_ZEROPADDED;
 
         if (cfg->trigger_hz != 0u) {
-            /* one trigger releases one block, so the byte rate is block_bytes times the trigger
-             * rate and the channel idles in between. that idle is the bandwidth knob. */
+            // one trigger releases one block, so the byte rate is block_bytes times the trigger rate and the channel idles in between. that idle is the bandwidth knob.
             node.TriggerConfig.TriggerMode      = DMA_TRIGM_BLOCK_TRANSFER;
             node.TriggerConfig.TriggerPolarity  = DMA_TRIG_POLARITY_RISING;
             node.TriggerConfig.TriggerSelection = GPDMA1_TRIGGER_TIM2_TRGO;
@@ -243,8 +222,7 @@ bool qos_stress_start(uint32_t base, uint32_t span, const qos_stress_cfg_t *cfg)
             node.TriggerConfig.TriggerSelection = GPDMA1_TRIGGER_TIM2_TRGO;
         }
 
-        /* the address offset applies after every single transfer, which is what makes this a per
-         * transaction stride rather than a per block one. */
+        // the address offset applies after every single transfer, which is what makes this a per transaction stride rather than a per block one.
         node.RepeatBlockConfig.RepeatCount       = 1u;
         node.RepeatBlockConfig.SrcAddrOffset     = (int32_t)cfg->stride;
         node.RepeatBlockConfig.DestAddrOffset    = (int32_t)cfg->stride;
@@ -287,15 +265,15 @@ void qos_stress_stop(void)
     trigger_stop();
 }
 
-uint32_t qos_stress_completions(void)
+uint32_t qos_stress_tc_seen(void)
 {
     for (uint32_t i = 0u; i < s_active; ++i) {
         if (__HAL_DMA_GET_FLAG(&s_ch[i], DMA_FLAG_TC) != 0u) {
             __HAL_DMA_CLEAR_FLAG(&s_ch[i], DMA_FLAG_TC);
-            s_completions++;
+            s_tc_seen++;
         }
     }
-    return s_completions;
+    return s_tc_seen;
 }
 
 bool qos_stress_running(void)
@@ -312,11 +290,7 @@ bool qos_stress_once_arm(uint32_t base, uint32_t span, const qos_stress_cfg_t *c
     if (cfg->width != 1u && cfg->width != 2u && cfg->width != 4u) { return false; }
     if (cfg->block_bytes == 0u || (cfg->block_bytes % cfg->width) != 0u) { return false; }
 
-    /* a sweep leaves running channels behind and those are torn down the usual way. an earlier one
-     * shot leaves a channel that has already finished, and asking that one to abort is what breaks
-     * it: HAL_DMA_Abort suspends and waits for the acknowledge, a finished channel never sends one,
-     * and the call returns after its timeout with the handle in a state nothing will start again.
-     * unlink and reset need the ready state that settle() leaves behind, and neither is an abort. */
+    // a sweep leaves running channels behind and those are torn down the usual way. an earlier one shot leaves a channel that has already finished, and asking that one to abort is what breaks it: HAL_DMA_Abort suspends and waits for the acknowledge, a finished channel never sends one, and the call returns after its timeout with the handle in a state nothing will start again. unlink and reset need the ready state that settle() leaves behind, and neither is an abort.
     if (s_running) { qos_stress_stop(); }
     if (!ensure_ll_mode(DMA_LINKEDLIST_NORMAL)) { return false; }
     (void)HAL_DMAEx_List_UnLinkQ(&s_ch[0]);
@@ -325,9 +299,7 @@ bool qos_stress_once_arm(uint32_t base, uint32_t span, const qos_stress_cfg_t *c
     reach = cfg->block_bytes;
     if ((2u * reach) > span) { return false; }
 
-    /* one channel, one node, no trigger and no circular link, so the channel executes exactly one
-     * block and stops. everything else matches what the sweeps configure, since a difference in
-     * burst length or port allocation would make the two measurements incomparable. */
+    // one channel, one node, no trigger and no circular link, so the channel executes exactly one block and stops. everything else matches what the sweeps configure, since a difference in burst length or port allocation would make the two measurements incomparable.
     node.NodeType = DMA_GPDMA_2D_NODE;
     node.Init.Request          = DMA_REQUEST_SW;
     node.Init.BlkHWRequest     = DMA_BREQ_SINGLE_BURST;
@@ -359,9 +331,7 @@ bool qos_stress_once_arm(uint32_t base, uint32_t span, const qos_stress_cfg_t *c
     if (HAL_DMAEx_List_InsertNode_Tail(&s_queue[0], &s_node[0]) != HAL_OK) { return false; }
     if (HAL_DMAEx_List_LinkQ(&s_ch[0], &s_queue[0]) != HAL_OK) { return false; }
 
-    /* s_active stays zero through all of this. it is what qos_stress_completions() walks, and that
-     * runs in the exporter thread, so a non zero count here would have a second thread clearing the
-     * transfer complete flag this measurement is waiting for. */
+    // s_active stays zero through all of this. it is what qos_stress_tc_seen() walks, and that runs in the exporter thread, so a non zero count here would have a second thread clearing the transfer complete flag this measurement is waiting for.
     return true;
 }
 
@@ -372,18 +342,16 @@ bool qos_stress_once_fire(void)
 
 bool qos_stress_once_pending(void)
 {
-    /* read without clearing. the flag is what settle() hands to the HAL, and a poll that consumed
-     * it would leave the state machine waiting for something that already happened. */
+    // read without clearing. the flag is what settle() hands to the HAL, and a poll that consumed it would leave the state machine waiting for something that already happened.
     return __HAL_DMA_GET_FLAG(&s_ch[0], DMA_FLAG_TC) != 0u;
 }
 
 bool qos_stress_once_settle(void)
 {
-    /* the supported way back to the ready state after a polled transfer. it clears the flags and
-     * updates the handle, which is what makes the next arm work. */
+    // the supported way back to the ready state after a polled transfer. it clears the flags and updates the handle, which is what makes the next arm work.
     if (HAL_DMA_PollForTransfer(&s_ch[0], HAL_DMA_FULL_TRANSFER, 5u) != HAL_OK) {
         return false;
     }
-    s_completions++;
+    s_tc_seen++;
     return true;
 }

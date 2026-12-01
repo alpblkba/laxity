@@ -309,7 +309,7 @@ static bool make_record(simulator_t *simulator, uint32_t placement, uint32_t agg
     record->region_id = (uint8_t)placement;
     if (aggressor != 0u) {
         record->aggressor_idx = (uint16_t)((footprint << 8) | aggressor);
-        record->reserved = ++simulator->transfer_count;
+        record->aggr_progress = ++simulator->transfer_count;
     }
     if ((uint32_t)(record->release_cyc + record->exec_cyc) < record->release_cyc) {
         record->flags = QOS_FLAG_CYCCNT_WRAP;

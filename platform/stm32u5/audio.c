@@ -5,8 +5,7 @@
 #include "b_u585i_iot02a_audio.h"
 #include "stm32u5xx_hal.h"
 
-/* the DMA writes this and the core reads it. internal SRAM is outside what DCACHE1 covers on
- * this part, so there is no maintenance to do between the two. */
+// the DMA writes this and the core reads it. internal SRAM is outside what DCACHE1 covers on this part, so there is no maintenance to do between the two.
 static int16_t  s_pcm[LAXITY_AUDIO_SAMPLES] __attribute__((aligned(4)));
 static uint32_t s_buffers;
 static int32_t  s_peak;

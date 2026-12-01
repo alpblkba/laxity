@@ -1,15 +1,15 @@
-/* see null_probe.h. */
+// see null_probe.h.
 
 #include "null_probe.h"
 
 #include "counters_dwt.h"
 #include "qos/telemetry.h"
 
-/* static rather than automatic. two arrays of 128 words are 1024 bytes, which is a third of the measurement thread's stack, and a stack shortfall on this target presents as a silent UART rather than as an error. */
+// static rather than automatic. two arrays of 128 words are 1024 bytes, which is a third of the measurement thread's stack, and a stack shortfall on this target presents as a silent UART rather than as an error.
 static uint32_t s_read[QOS_NULL_PROBE_N];
 static uint32_t s_push[QOS_NULL_PROBE_N];
 
-/* insertion sort on 128 elements, run once at boot. qsort would pull newlib's implementation and a comparison callback into the image for no gain at this size. */
+// insertion sort on 128 elements, run once at boot. qsort would pull newlib's implementation and a comparison callback into the image for no gain at this size.
 static void sort(uint32_t *a, uint32_t n)
 {
     for (uint32_t i = 1u; i < n; ++i) {
@@ -35,7 +35,7 @@ qos_null_probe_t qos_null_probe_run(void)
     }
 
     for (uint32_t i = 0u; i < QOS_NULL_PROBE_N; ++i) {
-        /* the ring holds 32 records, so emptying it every 32 pushes keeps every sample on the accepting path. measuring a mixture of accepted and dropped pushes would report the cheaper drop path as if it were the cost of recording. */
+        // the ring holds 32 records, so emptying it every 32 pushes keeps every sample on the accepting path. measuring a mixture of accepted and dropped pushes would report the cheaper drop path as if it were the cost of recording.
         if ((i % 32u) == 0u) {
             qos_telemetry_reset();
         }

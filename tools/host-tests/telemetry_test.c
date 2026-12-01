@@ -79,7 +79,7 @@ static void test_record_layout(void)
     rec.flags = QOS_FLAG_CYCCNT_WRAP;
     rec.aggressor_idx = 0xCAFEu;
     rec.audio_halves = 0x1357u;
-    rec.reserved = 0xA5A5A5A5u;
+    rec.aggr_progress = 0xA5A5A5A5u;
 
     uint8_t wire[QOS_RECORD_SIZE];
     memcpy(wire, &rec, sizeof wire);
@@ -258,10 +258,10 @@ static void write_streams(const char *dir)
          * different cells and see the count advance only where an aggressor was running. */
         if ((i % 2u) == 0u) {
             rec.aggressor_idx = (uint16_t)((1u << 8) | 2u);
-            rec.reserved = 100u + i;
+            rec.aggr_progress = 100u + i;
         } else {
             rec.aggressor_idx = 0u;
-            rec.reserved = 0u;
+            rec.aggr_progress = 0u;
         }
         rec.flags = ((i % 8u) == 0u) ? QOS_FLAG_CYCCNT_WRAP : 0u;
         (void)qos_telemetry_push(&rec);
@@ -269,7 +269,7 @@ static void write_streams(const char *dir)
     rec.flags = 0u;
     rec.region_id = 1u;
     rec.aggressor_idx = 0u;
-    rec.reserved = 0u;
+    rec.aggr_progress = 0u;
     for (uint32_t i = 0u; i < 4u; ++i) { (void)qos_telemetry_push(&rec); }
 
     first_header_payload = len + QOS_FRAME_OVERHEAD;

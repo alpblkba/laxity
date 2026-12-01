@@ -7,7 +7,7 @@
 static DMA_HandleTypeDef s_ch;
 static DMA_QListTypeDef  s_queue;
 static DMA_NodeTypeDef   s_node;
-static uint32_t          s_completions;
+static uint32_t          s_tc_seen;
 static bool              s_running;
 static bool              s_ready;
 
@@ -83,13 +83,13 @@ void qos_gpdma_m2m_stop(void)
     (void)HAL_DMAEx_List_ResetQ(&s_queue);
 }
 
-uint32_t qos_gpdma_m2m_completions(void)
+uint32_t qos_gpdma_m2m_tc_seen(void)
 {
     if (s_running && __HAL_DMA_GET_FLAG(&s_ch, DMA_FLAG_TC) != 0u) {
         __HAL_DMA_CLEAR_FLAG(&s_ch, DMA_FLAG_TC);
-        s_completions++;
+        s_tc_seen++;
     }
-    return s_completions;
+    return s_tc_seen;
 }
 
 bool qos_gpdma_m2m_running(void)

@@ -1,0 +1,78 @@
+ ~/Documents/GitHub/laxity  on main >9 !5 ?3  LAXITY_RESULTS=/tmp/RESULTS.preview.md ./tools/analyse.py \                                                                                                                                                     ok  at 02:17:47 
+  results/raw/20260909T175908Z-contention-sweep \
+  results/raw/20261003T001044Z-audio-infer-on \
+  results/raw/20261003T001206Z-audio-infer-off
+git diff --no-index RESULTS.md /tmp/RESULTS.preview.md
+
+python3 bench/sweeps/stress_stats.py results/raw/*-df-a1-s2-ag1
+
+coeff() { python3 - "$@" <<'PY'
+import pathlib, sys
+sys.path.insert(0, "bench/sweeps")
+import campaign_report as c
+for d in map(pathlib.Path, sys.argv[1:]):
+    cap = c.load(d)
+    k = c.coefficient(cap)[0] if cap else None
+    if k is None:
+        print(d.name, "unreadable or no fit"); continue
+    print("%-32s %s base %d coeff %.5f restarts %d"
+          % (d.name, cap["kv"]["image_sha256"][:8], cap["base"], k, cap["restarts"]))
+PY
+}
+coeff results/raw/*-df-a1-s2-ag1
+wrote /tmp/RESULTS.preview.md
+
+bw sweep, aggressor in sram1   (20260926T224726Z-df-a1-s2-ag1)
+  point                   n    median       p99     delta      bytes/s       xact/s
+  off                   630    321480    321544        +0            0            0
+  50kHz 12.8MB/s        628    322457    322473      +977     12800000      3200000
+  100kHz 25.6MB/s       628    323431    323479     +1951     25600000      6400000
+  200kHz 51.2MB/s       631    325248    325275     +3768     51200000     12800000
+  400kHz 102MB/s        627    329152    329174     +7672    102400000     25600000
+  800kHz 205MB/s        626    336611    336693    +15131    204800000     51200000
+
+bw sweep, aggressor in sram1   (20260930T205755Z-df-a1-s2-ag1)
+  point                   n    median       p99     delta      bytes/s       xact/s
+  off                   630    321481    321541        +0            0            0
+  50kHz 12.8MB/s        627    322458    322476      +977     12800000      3200000
+  100kHz 25.6MB/s       627    323448    323470     +1967     25600000      6400000
+  200kHz 51.2MB/s       630    325239    325268     +3758     51200000     12800000
+  400kHz 102MB/s        628    329140    329165     +7659    102400000     25600000
+  800kHz 205MB/s        628    336611    336685    +15130    204800000     51200000
+
+bw sweep, aggressor in sram1   (20260930T214724Z-df-a1-s2-ag1)
+  point                   n    median       p99     delta      bytes/s       xact/s
+  off                   631    321481    321535        +0            0            0
+  50kHz 12.8MB/s        627    322458    322476      +977     12800000      3200000
+  100kHz 25.6MB/s       631    323448    323470     +1967     25600000      6400000
+  200kHz 51.2MB/s       627    325239    325268     +3758     51200000     12800000
+  400kHz 102MB/s        627    329140    329164     +7659    102400000     25600000
+  800kHz 205MB/s        628    336611    336679    +15130    204800000     51200000
+
+bw sweep, aggressor in sram1   (20261017T185919Z-df-a1-s2-ag1)
+  point                   n    median       p99     delta      bytes/s       xact/s
+  off                   627    321179    321206        +0            0            0
+  50kHz 12.8MB/s        628    322135    322170      +956     12800000      3200000
+  100kHz 25.6MB/s       631    323044    323091     +1865     25600000      6400000
+  200kHz 51.2MB/s       627    324926    325020     +3747     51200000     12800000
+  400kHz 102MB/s        629    328745    328855     +7566    102400000     25600000
+  800kHz 205MB/s        629    336389    336428    +15210    204800000     51200000
+
+bw sweep, aggressor in sram1   (20261017T190502Z-df-a1-s2-ag1)
+  point                   n    median       p99     delta      bytes/s       xact/s
+  off                   628    321178    321206        +0            0            0
+  50kHz 12.8MB/s        628    322135    322171      +957     12800000      3200000
+  100kHz 25.6MB/s       630    323044    323083     +1866     25600000      6400000
+  200kHz 51.2MB/s       630    324930    325021     +3752     51200000     12800000
+  400kHz 102MB/s        630    328745    328853     +7567    102400000     25600000
+  800kHz 205MB/s        626    336389    336428    +15211    204800000     51200000
+20260926T224726Z-df-a1-s2-ag1    653627b4 base 321480 coeff 0.14776 restarts 0
+20260930T205755Z-df-a1-s2-ag1    653627b4 base 321481 coeff 0.14770 restarts 0
+20260930T214724Z-df-a1-s2-ag1    653627b4 base 321481 coeff 0.14770 restarts 0
+20261017T185919Z-df-a1-s2-ag1    0b78c30a base 321179 coeff 0.14585 restarts 0
+20261017T190502Z-df-a1-s2-ag1    0b78c30a base 321178 coeff 0.14603 restarts 0
+ ~/Documents/GitHub/laxity  on main >9 !5 ?3  ./tools/analyse.py results/raw/20260909T175908Z-contention-sweep \                                                                                                                                     ok  took 7s  at 02:17:55 
+  results/raw/20261003T001044Z-audio-infer-on results/raw/20261003T001206Z-audio-infer-off
+tar -czf ~/Documents/laxity-results-raw-$(date +%Y%m%d).tar.gz -C ~/Documents/GitHub/laxity results/raw
+wrote /Users/alpblkba/Documents/GitHub/laxity/RESULTS.md
+ ~/Documents/GitHub/laxity  on main >9 !6 ?3                    

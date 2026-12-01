@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # mechanise the writing rules a grep can catch. the rest still needs reading, but these are the ones that drift first.
 set -uo pipefail
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/.." || exit 1
 
 fail=0
 report() { echo "$2"; echo "$1"; fail=1; }
@@ -55,13 +55,35 @@ COMMAND_FILES=$(git ls-files -c -o --exclude-standard '*.md' '*.toml' '*.sh' '*.
   | grep -vE '^(target|results|self-docs|tracelog)/|^firmware/stm32u585/Middlewares/' || true)
 LAXITY_BIN="${LAXITY_BIN:-./target/release/laxity}"
 
+# one quoted command run past the binary, split into words by read -ra so that no shell reads it: a span carrying a semicolon or a substitution reaches the parser as arguments it refuses, rather than running as a second command. exit 126 or 127 means the binary itself did not run, which is the gate not running and never a pass or a refusal.
+dry_run() {
+  local words
+  read -ra words <<< "$1"
+  out=$("$LAXITY_BIN" --dry-run "${words[@]}" 2>&1)
+  local status=$?
+  if [ "$status" -eq 126 ] || [ "$status" -eq 127 ]; then
+    echo "NOT_RUN: $LAXITY_BIN exited $status, so no quoted command was checked"
+    echo "$out"
+    exit 1
+  fi
+  return "$status"
+}
+
 # a gate that passes by doing nothing is worse than no gate, so an absent binary fails rather than reporting itself and exiting zero.
 if [ -n "$COMMAND_FILES" ] && [ ! -x "$LAXITY_BIN" ]; then
   report "  cargo build --release -p laxity" "no $LAXITY_BIN, so no quoted command can be checked:"
 fi
 
+# a binary older than the source it was built from answers for code that is no longer there, so it is refused rather than asked.
+stale=""
 if [ -n "$COMMAND_FILES" ] && [ -x "$LAXITY_BIN" ]; then
-  # a command is the first word of a backtick span, of a quoted string, or of a line in a fenced block. prose that mentions a subcommand mid sentence is not one of those and is not checked, which is the boundary this pattern draws.
+  stale=$(find crates Cargo.toml Cargo.lock -type f -newer "$LAXITY_BIN" 2>/dev/null | head -1)
+  if [ -n "$stale" ]; then
+    report "  cargo build --release -p laxity" "$LAXITY_BIN is older than $stale, so no quoted command was checked against it:"
+  fi
+fi
+
+if [ -n "$COMMAND_FILES" ] && [ -x "$LAXITY_BIN" ] && [ -z "$stale" ]; then
   # a command is the first word of a backtick span, of a quoted string, or of a line in a fenced block. prose that mentions a subcommand mid sentence is not one of those and is not checked, which is the boundary this pattern draws.
   quoted=$(grep -hoE '`[^`]+`|"[^"]+"|^ *\.?/?[a-z/]*laxity [a-z]+.*' $COMMAND_FILES 2>/dev/null \
     | sed -e 's/^ *//' -e 's/`//g' -e 's/"//g' -e 's|^\./||' -e 's|^[a-z/]*/laxity |laxity |' \
@@ -71,8 +93,8 @@ if [ -n "$COMMAND_FILES" ] && [ -x "$LAXITY_BIN" ]; then
   named=$(grep -hoE '`laxity [a-z-]+`' $COMMAND_FILES 2>/dev/null | tr -d '`' | sort -u || true)
   while IFS= read -r line; do
     [ -z "$line" ] && continue
-    # the binary exits non zero for an unknown name and pipefail would make the whole pipeline fail with it, which would throw away the grep's own answer.
-    if { $LAXITY_BIN --dry-run "${line#laxity }" 2>&1 || true; } | grep -q 'unknown subcommand'; then
+    dry_run "${line#laxity }"
+    if printf '%s\n' "$out" | grep -q 'unknown subcommand'; then
       report "  $line" "a document names a subcommand this binary does not have:"
     else
       echo "  ok, name only: $line"
@@ -89,6 +111,8 @@ EOF
       *'<'*|*'['*|*...*) skip="a usage template" ;;
       # a shell variable is not resolvable from here, so what it would expand to is unknown.
       *'$'*) skip="carries a shell variable" ;;
+      # quoting is resolved by a shell, and the words are split without one, so a quoted argument would reach the binary with its quote marks on.
+      *"'"*) skip="carries shell quoting" ;;
       # a trailing backslash is a continued line and what follows it is not on this one.
       *'\') skip="a continued line" ;;
       # the help text lays a subcommand beside its description in columns, which is prose in a table.
@@ -104,8 +128,7 @@ EOF
       echo "  skipped, $skip: $line"
       continue
     fi
-    # shellcheck disable=SC2086
-    if ! out=$(eval "$LAXITY_BIN --dry-run ${line#laxity }" 2>&1); then
+    if ! dry_run "${line#laxity }"; then
       report "  $line
   $out" "the binary refuses a command this repository quotes:"
     else

@@ -69,8 +69,8 @@ def parse(data, on_batch=None):
     out = {
         "frames": 0, "header_frames": 0, "batch_frames": 0,
         "records": 0, "dropped": 0, "gaps": 0,
-        "false_sync": 0, "skipped_bytes": 0, "records_before_header": 0,
-        "wrapped": 0,
+        "false_sync": 0, "crc_rejections": 0, "skipped_bytes": 0,
+        "records_before_header": 0, "wrapped": 0,
     }
     meta = {}
     simulated_seen = False
@@ -93,9 +93,11 @@ def parse(data, on_batch=None):
         body = pos + FRAME_OVERHEAD
 
         # a candidate is rejected on the byte after its magic rather than on the length it claims, since "LX" occurs in ordinary text and a claimed length can walk the reader straight over a real frame that starts inside the bytes it would have skipped.
-        ok = (version in VERSIONS and ftype in (0, 1) and body + plen <= end
-              and crc16(data[body:body + plen]) == want)
+        fits = version in VERSIONS and ftype in (0, 1) and body + plen <= end
+        ok = fits and crc16(data[body:body + plen]) == want
         if not ok:
+            # a candidate that reached its CRC and failed it, which the Rust reader counts under the same name.
+            out["crc_rejections"] += fits
             pos += 1
             out["skipped_bytes"] += 1
             out["false_sync"] += 1

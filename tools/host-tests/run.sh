@@ -76,6 +76,15 @@ esac
 lines=$(wc -l < "$OUT/stream.csv")
 [ "$lines" -eq 37 ] || { echo "FAIL csv had $lines lines, expected 37"; fail=1; }
 
+# the Rust reader is a third implementation of the format, and a version gate moved in one reader and not the other used to surface only on a capture. both readers read both streams and have to agree on the records they accepted and on the frames that failed their CRC.
+for stream in stream corrupt; do
+  py=$(python3 tools/telemetry_parse.py "$OUT/$stream.bin")
+  rs=$(cargo run -q -p laxity --locked -- tui --file "$OUT/$stream.bin" --headless)
+  for key in records crc_rejections; do
+    expect "$rs" "$key" "$(printf '%s\n' "$py" | sed -n "s|^${key}=||p")"
+  done
+done
+
 [ "$fail" -eq 0 ] && echo "parser ok" || { echo "parser checks failed"; exit 1; }
 
 python3 tools/host-tests/test_toml.py

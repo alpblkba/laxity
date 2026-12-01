@@ -88,6 +88,15 @@ def entry(run_dir, allow_simulated=False):
     if missing:
         raise SystemExit("%s is missing %s, refusing to report it" % (run_dir, ", ".join(missing)))
 
+    # the high byte of aggressor_idx is a footprint index on the arena cross path and a sweep point on the stress path, and nothing in the record says which path wrote it. every capture the stress path files carries a stress.txt, so one here would come out with sweep points labelled as footprints and a footprint trend drawn through rates. the two readers that hold the point table are named in the refusal.
+    if (run_dir / "stress.txt").exists():
+        raise SystemExit("%s is a stress path capture, whose aggressor columns are sweep points and "
+                         "not footprints; read one capture with bench/sweeps/stress_stats.py and a "
+                         "campaign with bench/sweeps/campaign_report.py" % run_dir)
+
+    # the console can move the victim off inference, and the paired audio run is the one capture that files which key it sent. under t the records time a DMA transfer, so they are read for the audio count and for nothing that calls them inference. a capture with no audio.txt is read as the victim the firmware boots with, which is inference.
+    victim_key = read_kv(run_dir / "audio.txt").get("console_key", "v")
+
     out, meta, placements, records = telemetry_parse.parse((run_dir / "telemetry.bin").read_bytes())
     if not meta:
         raise SystemExit("%s carries no header frame" % run_dir)
@@ -96,7 +105,8 @@ def entry(run_dir, allow_simulated=False):
         raise SystemExit(
             "%s carries simulated telemetry; pass --allow-simulated to report it" % run_dir
         )
-    quiet = [r for r in records if r["aggressor_idx"] == 0] or records
+    # no fallback to every record when none ran quiet, since the table built from these is headed as records with no aggressor running.
+    quiet = [r for r in records if r["aggressor_idx"] == 0]
     stats = telemetry_parse.region_stats(placements, quiet)
     cells = telemetry_parse.cell_stats(placements, records)
 
@@ -136,6 +146,32 @@ def entry(run_dir, allow_simulated=False):
     lines.append("%s records over %s s, %s dropped, %s sequence gaps, %s frames rejected on CRC." % (
         out["records"], run.get("seconds", "?"), out["dropped"], out["gaps"], out["false_sync"]))
     lines.append("")
+    audio = audio_loss(meta, records)
+    if audio is None:
+        pass
+    elif audio["lost"] is None:
+        lines.append("Audio half buffers: the folded count never advanced over this capture, so no "
+                     "loss figure is formed. The record carries the count from telemetry version 3 "
+                     "onward and a firmware that does not write it reads the same as one that lost "
+                     "every half.")
+        lines.append("")
+    else:
+        lines.append("Audio half buffers: %d folded against %.0f that fit in the elapsed cycles, so "
+                     "%.0f were lost. The two completion flags are sticky and both are honoured in "
+                     "one poll, so two halves completing between polls are both counted while a "
+                     "third inside the same buffer period sets a bit that is already set, which "
+                     "makes this a lower bound on loss. The first record of the capture has no "
+                     "predecessor and is outside both totals."
+                     % (audio["folded"], audio["expected"], audio["lost"]))
+        lines.append("")
+
+    if victim_key != "v":
+        lines.append("The console sent `%s` before this capture, so its records time something other "
+                     "than inference and no placement or contention table is formed from them."
+                     % victim_key)
+        lines.append("")
+        return "\n".join(lines), simulated
+
     contended = sorted({g for (_, g) in cells if g != "off"})
     if contended:
         base = {a: st["median"] for (a, g), st in cells.items() if g == "off"}
@@ -152,27 +188,30 @@ def entry(run_dir, allow_simulated=False):
                 row.append("%d (%+d)" % (st["median"], st["median"] - base[arena]) if st else "")
             lines.append("| %s | %s |" % (arena, " | ".join(row)))
         lines.append("")
+        # a capture whose aggressor never stopped has no uncontended median to measure an effect from.
         worst = max(((a, g, st["median"] - base[a]) for (a, g), st in cells.items()
-                     if g != "off" and a in base), key=lambda t: t[2])
-        lines.append("Every contended cell carried a GPDMA1 transfer count that advanced across "
-                     "its records, so no cell here is a channel that failed to start. The largest "
-                     "effect is %s under %s at %s above its own uncontended median."
-                     % (worst[0], worst[1], cycles(worst[2])))
-        lines.append("")
+                     if g != "off" and a in base), key=lambda t: t[2], default=None)
+        if worst:
+            lines.append("Every contended cell carried a GPDMA1 transfer count that advanced across "
+                         "its records, so no cell here is a channel that failed to start. The largest "
+                         "effect is %s under %s at %s above its own uncontended median."
+                         % (worst[0], worst[1], cycles(worst[2])))
+            lines.append("")
 
-    lines.append("Placement on its own, from the records taken with no aggressor running.")
-    lines.append("")
-    lines.append("| label | arena | n | min | median | p99 | max | median delta |")
-    lines.append("|---|---|---|---|---|---|---|---|")
-    base = None
-    for label, st in stats.items():
-        if base is None:
-            base = st["median"]
-        note = " (control)" if st["control"] else ""
-        lines.append("| %s%s | %s | %d | %d | %d | %d | %d | %+d |" % (
-            label, note, st["arena_addr"], st["n"], st["min"], st["median"],
-            st["p99"], st["max"], st["median"] - base))
-    lines.append("")
+    if stats:
+        lines.append("Placement on its own, from the records taken with no aggressor running.")
+        lines.append("")
+        lines.append("| label | arena | n | min | median | p99 | max | median delta |")
+        lines.append("|---|---|---|---|---|---|---|---|")
+        base = None
+        for label, st in stats.items():
+            if base is None:
+                base = st["median"]
+            note = " (control)" if st["control"] else ""
+            lines.append("| %s%s | %s | %d | %d | %d | %d | %d | %+d |" % (
+                label, note, st["arena_addr"], st["n"], st["min"], st["median"],
+                st["p99"], st["max"], st["median"] - base))
+        lines.append("")
 
     # a label name is the region name plus a suffix for a second identity of it, so grouping on the leading region name is what pairs a control with the label it shadows.
     def group(label):
@@ -209,15 +248,21 @@ def entry(run_dir, allow_simulated=False):
         for (a, g), st in cells.items():
             if g != "off":
                 by_col.setdefault(g, {})[a] = st["median"]
-        widest = max(by_col.items(), key=lambda kv: max(kv[1].values()) - min(kv[1].values()))
-        span = max(widest[1].values()) - min(widest[1].values())
-        best = min(widest[1], key=widest[1].get)
-        lines.append("Under contention, where the arena sits changes median inference latency by "
-                     "up to %s. The widest column is %s, where %s is the cheapest placement and "
-                     "the most expensive costs that much more, against a same buffer control that "
-                     "differs by %s."
-                     % (cycles(span), widest[0], best, cycles(control_floor)))
-        lines.append("")
+        # a column with one arena in it says nothing about where the arena sits, and a floor of zero from a control that never ran is not a floor.
+        by_col = {g: col for g, col in by_col.items() if len(col) > 1}
+        if by_col:
+            widest = max(by_col.items(), key=lambda kv: max(kv[1].values()) - min(kv[1].values()))
+            span = max(widest[1].values()) - min(widest[1].values())
+            best = min(widest[1], key=widest[1].get)
+            text = ("Under contention, where the arena sits changes median inference latency by "
+                    "up to %s. The widest column is %s, where %s is the cheapest placement and "
+                    "the most expensive costs that much more" % (cycles(span), widest[0], best))
+            if controls:
+                text += ", against a same buffer control that differs by %s." % cycles(control_floor)
+            else:
+                text += ". No same buffer control ran, so this figure has no noise floor beside it."
+            lines.append(text)
+            lines.append("")
 
         # the footprint axis, read from the cells where arena and aggressor share a region
         same = {}
@@ -227,44 +272,36 @@ def entry(run_dir, allow_simulated=False):
         if len(same) > 1:
             order = sorted(same, key=lambda k: int(k.rstrip("K")))
             trend = [int(sum(same[k]) / len(same[k])) for k in order]
-            lines.append("Aggressor footprint moves the cost by %s across %s, and the direction is "
-                         "%s: %s. Smaller buffers restart the channel's block more often, so the "
-                         "per block arbitration rather than the bandwidth is what the arena pays for."
-                         % (cycles(max(trend) - min(trend)), " to ".join([order[0], order[-1]]),
-                            "downward" if trend[-1] < trend[0] else "upward",
-                            ", ".join("%s %d" % (k, v) for k, v in zip(order, trend))))
+            downward = trend[-1] < trend[0]
+            text = ("Aggressor footprint moves the cost by %s across %s, and the direction is %s: %s."
+                    % (cycles(max(trend) - min(trend)), " to ".join([order[0], order[-1]]),
+                       "downward" if downward else "upward",
+                       ", ".join("%s %d" % (k, v) for k, v in zip(order, trend))))
+            # the block restart reading fits a cost that falls as the buffer grows and contradicts one that rises, so it is only stated beside the first.
+            if downward:
+                text += (" Smaller buffers restart the channel's block more often, so the per block "
+                         "arbitration rather than the bandwidth is what the arena pays for.")
+            lines.append(text)
             lines.append("")
-
-    audio = audio_loss(meta, records)
-    if audio is None:
-        pass
-    elif audio["lost"] is None:
-        lines.append("Audio half buffers: the folded count never advanced over this capture, so no "
-                     "loss figure is formed. The record carries the count from telemetry version 3 "
-                     "onward and a firmware that does not write it reads the same as one that lost "
-                     "every half.")
-        lines.append("")
-    else:
-        lines.append("Audio half buffers: %d folded against %.0f that fit in the elapsed cycles, so "
-                     "%.0f were lost. The two completion flags are sticky and both are honoured in "
-                     "one poll, so two halves completing between polls are both counted while a "
-                     "third inside the same buffer period sets a bit that is already set, which "
-                     "makes this a lower bound on loss. The first record of the capture has no "
-                     "predecessor and is outside both totals."
-                     % (audio["folded"], audio["expected"], audio["lost"]))
-        lines.append("")
 
     floor = max((abs(d) for _, _, d, _ in controls), default=0)
     primaries = {name: st for name, st in stats.items() if not st["control"] and not st["alt_addr"]}
-    if primaries:
+    # the regions are named from the capture rather than assumed, since a capture that placed the arena in one region has no spread to report.
+    if len(primaries) > 1:
         ref = min(st["median"] for st in primaries.values())
         spread = max(st["median"] for st in primaries.values()) - ref
         resolvable = "above" if spread > floor else "at or below"
-        lines.append("Isolated placement, for a %s byte arena with no aggressor running: moving it "
-                     "between SRAM1, SRAM2 and SRAM3 moves median inference latency by at most %s "
-                     "out of %d, which is %s the %s noise floor the same buffer control measures."
-                     % (list(placements.values())[0]["arena_size"], cycles(spread), ref,
-                        resolvable, cycles(floor)))
+        names = sorted(primaries)
+        text = ("Isolated placement, for a %s byte arena with no aggressor running: moving it "
+                "between %s and %s moves median inference latency by at most %s out of %d"
+                % (list(placements.values())[0]["arena_size"], ", ".join(names[:-1]), names[-1],
+                   cycles(spread), ref))
+        if controls:
+            text += (", which is %s the %s noise floor the same buffer control measures."
+                     % (resolvable, cycles(floor)))
+        else:
+            text += ". No same buffer control ran, so this spread has no noise floor beside it."
+        lines.append(text)
         lines.append("")
     return "\n".join(lines), simulated
 

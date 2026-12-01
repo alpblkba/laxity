@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
-# the twelve data coefficient cells again, with the DMA descriptor page out of the victim's way.
+# the bank or object campaign: the three gate cells at both ends, and three cells whose aggressor shares a bank with no declared victim object.
 #
-#   ./bench/sweeps/descriptor_free_run.sh [name ...]
+#   ./bench/sweeps/bank_or_object_run.sh [name ...]
 #
 # with no argument it runs every row of the table. with names it runs only those, which is how a single cell is repeated without touching the rest. a row whose capture directory already holds a non-empty telemetry.bin and a stress.txt without a void line is skipped, so an interrupted campaign continues where it stopped rather than starting over.
 #
-# self-docs/ARENA-OR-STACK-2026-09-16.md measured the data coefficients over twelve cells with the descriptor page in SRAM3 in every capture. six of those cells have a victim object in SRAM3, so they carry a descriptor fetch term on top of the data term and the two were never separated, which is why 0.116 and 0.151 are means across configurations in the characterisation rather than values that can be keyed by a region.
+# the question here is whether the cost a victim pays follows the objects it keeps in a region or the bank the aggressor uses. each control cell puts the arena, the stack and the aggressor in three different regions. a control that pays close to nothing puts the charge on the objects. a control that pays a cost the declared objects do not explain puts it on the bank or on something undeclared living there, and this table does not tell those two apart.
 #
-# this campaign runs the same twelve cells with the page in SRAM4, where no victim object ever sits. self-docs/CLOSING-2026-09-19.md experiment 1 reads the descriptor term at 0.001 with the page in SRAM4 against 0.020 with it in SRAM3, which is why SRAM4 is where it goes.
+# the gate cells were decomposed on an earlier image, so here they re-measure that decomposition on this one rather than check drift against the old values.
 #
-# this script produces captures and medians. it fits no coefficient, compares nothing against the earlier campaign's numbers and writes nothing under self-docs or profiles.
+# this script produces captures and medians. it fits no coefficient, compares nothing against an earlier campaign's numbers and writes nothing under self-docs or profiles.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 . tools/stm32/lib.sh
@@ -28,7 +28,7 @@ CAMPAIGN=bank-or-object-2026-11-26
 # the image pin lives beside the campaign rather than inside a capture, since it has to exist before the first capture does.
 CAMPAIGN_DIR="${LAXITY_CAMPAIGN_DIR:-results/raw/$CAMPAIGN}"
 
-# the page this campaign exists to move, and the only knob it turns. a cell that ran with the page anywhere else is worthless and looks correct in the output, so it is checked before every capture.
+# the descriptor page stays in SRAM4 for every cell, where no victim object sits and where the closing campaign read the descriptor term at 0.001 against 0.020 with the page in SRAM3. a cell that ran with the page anywhere else carries a term the rest of the campaign does not and looks correct in the output, so it is checked before every capture.
 DESC_ID=4
 DESC_ADDR=0x28003000
 
@@ -239,7 +239,7 @@ run_one() {
     exit 1
   fi
 
-  # the descriptor page again, off the line the board just printed rather than off the want string that matched it, so the failure names the one knob this campaign turns. a cell that ran with the old page is worthless and would look correct in the output, so this stops rather than warns.
+  # the descriptor page again, off the line the board just printed rather than off the want string that matched it, so the failure names the one knob this campaign holds fixed. a cell that ran with the old page is worthless and would look correct in the output, so this stops rather than warns.
   if [ "$(field desc "$status")" != "$did($DESC_ADDR)" ]; then
     echo "the board reports desc=$(field desc "$status") and this campaign needs" >&2
     echo "desc=$did($DESC_ADDR), so $name is not captured" >&2
@@ -327,9 +327,9 @@ gate_pair() {
 
 # name              experiment  victim sweep aggressor victim-region footprint loads extra stack arena
 #
-# the twelve cells are the six off diagonal arena and stack placements, each with the aggressor in the arena's region and then in the stack's region. the extra column is NS in every row, which sends N to hold the second memory to memory aggressor off and S to put the descriptor page in SRAM4, so the whole campaign sits on one descriptor placement including its gates.
+# the extra column is NS in every row, which sends N to hold the second memory to memory aggressor off and S to put the descriptor page in SRAM4, so the whole campaign sits on one descriptor placement including its gates.
 #
-# the second and third gate cells are the same configuration as df-a1-s2-ag1 and df-a1-s2-ag2, which gives those two a free repeat across the run rather than being a mistake. the first gate cell has the arena and the stack both in SRAM1 and is not one of the twelve.
+# the first gate cell has the arena and the stack both in SRAM1 under an SRAM1 aggressor. the second and third have the arena in SRAM1 and the stack in SRAM2 under an aggressor in each, which is the configuration of df-a1-s2-ag1 and df-a1-s2-ag2. the three controls rotate arena, stack and aggressor through the three regions so that none of them shares one.
 TABLE="
 bo-gate-open-1    gate-open   i 0 a X C L NS j 7
 bo-gate-open-2    gate-open   i 0 a X C L NS k 7

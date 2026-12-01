@@ -74,10 +74,11 @@ if [ -n "$COMMAND_FILES" ] && [ ! -x "$LAXITY_BIN" ]; then
   report "  cargo build --release -p laxity" "no $LAXITY_BIN, so no quoted command can be checked:"
 fi
 
-# a binary older than the source it was built from answers for code that is no longer there, so it is refused rather than asked.
+# a binary older than the source it was built from answers for code that is no longer there, so it is refused rather than asked. only what cargo compiles counts here, since what this gate asks the binary is how it parses arguments: crates/laxity-tui/README.md edited after a build changed no parser and still refused a binary that was current.
 stale=""
 if [ -n "$COMMAND_FILES" ] && [ -x "$LAXITY_BIN" ]; then
-  stale=$(find crates Cargo.toml Cargo.lock -type f -newer "$LAXITY_BIN" 2>/dev/null | head -1)
+  stale=$(find crates Cargo.toml Cargo.lock -type f \( -name '*.rs' -o -name Cargo.toml -o -name Cargo.lock \) \
+    -newer "$LAXITY_BIN" 2>/dev/null | head -1)
   if [ -n "$stale" ]; then
     report "  cargo build --release -p laxity" "$LAXITY_BIN is older than $stale, so no quoted command was checked against it:"
   fi

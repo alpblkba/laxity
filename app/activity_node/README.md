@@ -1,6 +1,6 @@
 # Reference application: activity-sensing node
 
-This directory holds this README and no implementation. The node below is a design, and nothing in this repository runs it or measures it.
+This directory holds this README and no implementation. The node below is a design, and the firmware runs only the part of it described below.
 
 | Tenant | Kind | Criticality | Notes |
 |---|---|---|---|
@@ -25,9 +25,11 @@ C_budget = T_block * f_CPU = 0.032 * 160e6 = 5,120,000 cycles
 
 The CPU has to finish a half buffer before circular DMA overwrites it. Missing that corrupts the window, which is how a timing failure becomes an observable output failure.
 
-What this node would show is that adding inference to the acquisition path costs that path its windows, and it does not show it. `RESULTS.md` carries no measurement of a lost window or an overrun, and the placement results it does carry are inference execution cycles under bus contention from a mem2mem channel.
+What this node would show is that adding inference to the acquisition path costs that path its windows, and the one paired run lost none. `bench/sweeps/audio_loss_run.sh` took two 75 second captures on 3 October 2026 from image `0b78c30a`. In `20261003T001044Z-audio-infer-on` inference is the victim, and in `20261003T001206Z-audio-infer-off` the console's `t` arm times a DMA transfer instead. GPDMA1 traffic ran for part of the first capture and all of the second. The audio thread folded 2392 half buffers against 2391 that fit in the elapsed cycles with inference running and 2391 against 2391 without, and `tools/analyse.py` reads no half lost from either.
 
-The instrument for that measurement is built and has not run on the board. `qos_audio_buffers` in `platform/stm32u5/audio.c` counts the half buffers the audio thread has folded, every record carries that count in `audio_halves` under wire version 3, and `tools/analyse.py` turns consecutive counts into halves lost against the period the part really fills at. `bench/sweeps/audio_loss_run.sh` pairs a capture with inference running against one without, and it has never been executed. There is no interrupt on half completion: `platform/stm32u5/audio.h` records that a handler firing every half buffer would land inside measured inference windows and add cycles that have nothing to do with the bus. The latency of a late service therefore cannot be read, only the count of what was lost, and that count misses a half overwritten within one buffer period, since the two completion flags are sticky and a third completion sets a bit that is already set.
+Zero is what this configuration predicts, so the run confirms the counting path rather than the claim. An inference pass took between 321,155 and 352,313 cycles in the first capture, 2.0 to 2.2 ms at 160 MHz, against a half buffer that fills about every 31.5 ms. The audio thread polls every ThreadX tick at priority 13 and preempts inference at 15, which leaves a pass no way to hold the core across a half. The configurations that could lose one, a pass longer than a half buffer or acquisition ranked below inference, have not been measured. Both captures came from a tree with uncommitted changes, which is why `tools/analyse.py` marks them provisional. The image they carry is the one a clean build of `7b20888f` produced for `20261017T185919Z-df-a1-s2-ag1`, and that commit is the one to rebuild them from.
+
+`qos_audio_buffers` in `platform/stm32u5/audio.c` counts the half buffers the audio thread has folded, every record carries that count in `audio_halves` under wire version 3, and `tools/analyse.py` turns consecutive counts into halves lost against the period the part really fills at. There is no interrupt on half completion: `platform/stm32u5/audio.h` records that a handler firing every half buffer would land inside measured inference windows and add cycles that have nothing to do with the bus. The latency of a late service therefore cannot be read, only the count of what was lost, and that count misses a half overwritten within one buffer period, since the two completion flags are sticky and a third completion sets a bit that is already set.
 
 Audio earns its place without an audio model, since it is a realistic DMA-driven competing workload.
 

@@ -28,7 +28,9 @@ CAMPAIGNS = ("interference-2026-09-15", "mechanism-2026-09-16", "arena-or-stack-
              # the descriptor free round, which ran after this list was written and was never added to it, so its twelve captures were on disk and unreadable here.
              "descriptor-free-2026-09-26",
              # captures taken by laxity characterise, which measures one cell rather than running a campaign. they are here so that this fit can be read against the command's own over the same bytes, and they belong to no campaign until somebody files them under one.
-             "laxity-characterise")
+             "laxity-characterise",
+             # the bank or object round, run on the November image to re-measure the three gate cells as a decomposition and to add the three cells whose aggressor shares a bank with no declared victim object.
+             "bank-or-object-2026-11-26")
 
 # the cells every capture of the closing campaign is read against, measured at the start and again at the end. the expected values are the decomposition's, and the gate is 0.010 cycles per aggressor transaction, which is one and a third of that campaign's worst fit residual expressed in the same unit.
 GATE = {

@@ -190,7 +190,7 @@ impl App {
         frame.render_widget(
             Paragraph::new(format!(
                 "{}  window {} cycles",
-                truncate_middle(&model.elf, 50),
+                truncate_middle(&model.source, 50),
                 model.window_cycles
             ))
             .block(Block::bordered().title(" placement audit ")),

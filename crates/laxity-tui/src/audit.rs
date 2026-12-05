@@ -2,11 +2,10 @@
 //!
 //! the printed report shows everything at once, which is what a pipe wants and what a reader of a real firmware cannot use: the reference image carries 1277 allocated symbols. this screen is the same audit walked one object at a time.
 
-use laxity_audit::{audit, region_label, Audit, DeclaredWorkload, Objects, Workload};
+use laxity_audit::{audit_from, region_label, Audit, DeclaredWorkload, Objects, Workload};
 use laxity_core::characterisation::{characterise_command, Basis, Characterisation};
 use laxity_core::cost::Requester;
 use laxity_core::profile::Profile;
-use std::path::Path;
 
 /// one overlap of one object with one requester endpoint.
 pub struct Overlap {
@@ -44,7 +43,8 @@ pub struct WhatIf {
 }
 
 pub struct AuditModel {
-    pub elf: String,
+    /// the placement source the audit read, ELF or object table, with its path.
+    pub source: String,
     pub window_cycles: u64,
     pub objects: Vec<Object>,
     pub total_low: f64,
@@ -186,19 +186,19 @@ fn candidate_row(
 }
 
 impl AuditModel {
-    /// read the ELF, price the reference workload and lay the result out for the screen.
+    /// read the placement source, price the reference workload and lay the result out for the screen.
     pub fn load(
-        elf: &Path,
+        source: Objects,
         profile: &Profile,
         characterisation: &Characterisation,
         app_config: Option<&str>,
     ) -> Result<AuditModel, String> {
         let declared = match app_config {
-            Some(path) => DeclaredWorkload::load(path, "inference", profile, Objects::Elf(elf))?,
+            Some(path) => DeclaredWorkload::load(path, "inference", profile, source)?,
             None => DeclaredWorkload::undeclared("inference"),
         };
         let work = &declared.workload;
-        let report: Audit = audit(elf, profile, characterisation, work, None)?;
+        let report: Audit = audit_from(source, profile, characterisation, work, None)?;
 
         let mut objects: Vec<Object> = report
             .placements
@@ -301,7 +301,7 @@ impl AuditModel {
             .collect();
 
         Ok(AuditModel {
-            elf: elf.display().to_string(),
+            source: format!("{} {}", source.label(), source.path().display()),
             window_cycles: work.window_cycles,
             objects,
             total_low: report.cost.low,

@@ -89,6 +89,8 @@ cmp results/raw/RUN/telemetry.bin /tmp/laxity-replay.bin
 
 The live replay utility preserves every source byte and reconstructs pacing from `release_cyc` and `cyccnt_hz`. A capture does not timestamp ASCII or individual UART bytes, so this is record release pacing rather than original serial timing.
 
+The three streams `--demo` replays are built into the binary from `crates/laxity-tui/demo/`, where each file is the simulator's output for its scenario at seed 1, and `./tools/laxity-sim/test.sh` fails when a fresh simulator run differs from it.
+
 ## Validation
 
 Run the TUI tests without an STM32 SDK or board.
@@ -103,6 +105,8 @@ python3 crates/laxity-tui/test_e2e.py
 ```
 
 The end-to-end check streams baseline, contention, and CRC scenarios through the live UDP source, then requires paced replay to match direct file parsing and byte recording. It builds both host tools under `build/` and needs no board or STM32 SDK.
+
+Every screen has a text golden under `crates/laxity-tui/tests/screens/`, and after a change to a screen you mean to make, `LAXITY_UPDATE_SCREENS=1 cargo test -p laxity-tui --locked every_screen_matches_its_golden` rewrites them and then fails, so that you rerun it without the variable and read the change in `git diff`.
 
 `results/raw/` is intentionally ignored, so the full real-capture regression is an explicit local check rather than a test that silently passes in a clean clone. Run it on a workspace containing the known capture:
 

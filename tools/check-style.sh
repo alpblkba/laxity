@@ -88,7 +88,7 @@ if [ -n "$COMMAND_FILES" ] && [ -x "$LAXITY_BIN" ] && [ -z "$stale" ]; then
   # a command is the first word of a backtick span, of a quoted string, or of a line in a fenced block. prose that mentions a subcommand mid sentence is not one of those and is not checked, which is the boundary this pattern draws.
   quoted=$(grep -hoE '`[^`]+`|"[^"]+"|^ *\.?/?[a-z/]*laxity [a-z]+.*' $COMMAND_FILES 2>/dev/null \
     | sed -e 's/^ *//' -e 's/`//g' -e 's/"//g' -e 's|^\./||' -e 's|^[a-z/]*/laxity |laxity |' \
-    | grep -E '^laxity (audit|console|characterise|tui|doctor|boards|build|flash|capture|analyse|run|sim|wifi)\b' \
+    | grep -E '^laxity (audit|console|characterise|summary|paper|tui|doctor|boards|build|flash|capture|analyse|run|sim|wifi)\b' \
     | sed -e 's/ [0-9]*[|>].*//' -e 's/ *&&.*//' -e 's/ *$//' | sort -u || true)
   # a backtick span holding exactly "laxity <word>" is a document naming a subcommand. the pattern above cannot find one that does not exist, because it is anchored on the names that do, and a README naming a subcommand nobody built is the hole this closes. prose is not inside backticks, so this produces no false positive on a sentence that happens to contain the word.
   named=$(grep -hoE '`laxity [a-z-]+`' $COMMAND_FILES 2>/dev/null | tr -d '`' | sort -u || true)

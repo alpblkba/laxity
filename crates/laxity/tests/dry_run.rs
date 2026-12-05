@@ -105,6 +105,18 @@ fn the_viewer_answers_without_reading_a_file_or_opening_a_port() {
     }
 }
 
+/// with no source the viewer opens its home screen on a terminal, which a dry run cannot see, so the answer names both outcomes.
+#[cfg(feature = "tui")]
+#[test]
+fn the_viewer_with_no_source_is_accepted_and_says_where_the_home_screen_opens() {
+    let (ok, text) = dry_run(&["tui"]);
+    assert!(ok, "{text}");
+    assert_eq!(
+        text.trim_end(),
+        "laxity tui: arguments accepted, opens the home screen on a terminal and refuses elsewhere"
+    );
+}
+
 /// a build without the viewer says so and how to get it back, rather than calling tui an unknown subcommand.
 #[cfg(not(feature = "tui"))]
 #[test]
@@ -134,6 +146,41 @@ fn a_build_without_the_viewer_refuses_tui_and_says_how_to_get_it() {
     let help = String::from_utf8_lossy(&help.stdout);
     assert!(!help.contains("laxity tui --help"), "{help}");
     assert!(help.contains("left out of this build"), "{help}");
+}
+
+/// a flag that takes a directory or a path takes the next word, and a word that begins with -- is the next flag rather than a name, so the run refuses it as the dry run does rather than writing into a directory called --captures.
+#[test]
+fn a_value_that_begins_with_two_hyphens_is_refused_by_the_dry_run_and_by_the_run() {
+    let scratch = std::env::temp_dir().join(format!("laxity-two-hyphens-{}", std::process::id()));
+    std::fs::create_dir_all(&scratch).unwrap();
+    for (args, said) in [
+        (
+            vec!["paper", "--out", "--captures"],
+            "--out takes a directory",
+        ),
+        (
+            vec!["paper", "--captures", "--out"],
+            "--captures takes a directory",
+        ),
+        (
+            vec!["audit", "--against", "--explain"],
+            "--against takes a path",
+        ),
+    ] {
+        let (ok, text) = dry_run(&args);
+        assert!(!ok, "{args:?} was accepted by the dry run: {text}");
+        assert!(text.contains(said), "{args:?} said {text}");
+        // the run starts where no laxity.toml can be found, so a refusal any later than the flags names the missing configuration and not the flag.
+        let out = Command::new(binary())
+            .args(&args)
+            .current_dir(&scratch)
+            .output()
+            .expect("the laxity binary runs");
+        let text = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{args:?} ran: {text}");
+        assert!(text.contains(said), "{args:?} said {text}");
+    }
+    std::fs::remove_dir_all(&scratch).unwrap();
 }
 
 /// a console key outside the alphabet and a cell this binary does not carry are argument errors, so the dry run answers them without a board.

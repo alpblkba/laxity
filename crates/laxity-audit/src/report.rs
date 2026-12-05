@@ -2,7 +2,7 @@
 //!
 //! it is a second rendering of the result the text form prints and not a second computation: everything here is read out of the same `Prepared` the text renderer reads, and a test holds every number in the reference document to the text of the same audit. something the text shows as unknown is left out and named by a status key, never written as 0.
 
-use crate::render::{contention_of, rate_of, Contention, Prepared, Sum};
+use crate::render::{contention_of, Contention, Prepared, Sum};
 use crate::{Diagnostic, Drift, Objects};
 use laxity_core::application::SymbolKind;
 use laxity_core::characterisation::Basis;
@@ -86,10 +86,6 @@ struct TermOut {
     campaign: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     image: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    rate_per_s: Option<i64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    xacts: Option<i64>,
     priced: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     cycles_low: Option<i64>,
@@ -131,9 +127,13 @@ struct Total {
     deadline_share_percent: Option<f64>,
 }
 
-/// cycles as the text form prints them, which is rounded by the formatter, so that the two cannot round one value two ways. a negative value stays negative here, so that the check in render refuses it rather than this dropping it.
-fn cyc(value: f64) -> Option<i64> {
-    format!("{value:.0}").parse().ok()
+/// cycles as the text form prints them, which is rounded by the formatter, so that the two cannot round one value two ways. a negative value stays negative here, so that the check in render refuses it rather than this dropping it, and a value with no integer form is an error naming its row, since a missing key reads as a row that was never priced.
+fn cyc(value: f64, row: &str) -> Result<i64, String> {
+    format!("{value:.0}").parse().map_err(|_| {
+        format!(
+            "{row} has a cycle count of {value}, which the TOML form cannot write as an integer"
+        )
+    })
 }
 
 /// a path relative to the directory holding laxity.toml when it lies inside it, so that the document reads the same on every clone.
@@ -210,7 +210,7 @@ pub fn render(prepared: &Prepared, paths: &Paths) -> Result<String, String> {
         .cost
         .terms
         .iter()
-        .map(|term| {
+        .map(|term| -> Result<TermOut, String> {
             let (basis, value, minimum, maximum) = match &term.basis {
                 Basis::Measured { value } => ("measured", Some(*value), None, None),
                 Basis::Borrowed {
@@ -224,9 +224,15 @@ pub fn render(prepared: &Prepared, paths: &Paths) -> Result<String, String> {
                 } => ("mean", None, Some(*minimum), Some(*maximum)),
                 Basis::Unmeasured { .. } => ("unmeasured", None, None, None),
             };
-            let rate = rate_of(term, work);
             let priced = term.high.is_some();
-            TermOut {
+            let row = format!(
+                "the term of {} against {} {} in {}",
+                term.object,
+                term.requester,
+                term.endpoint,
+                region(term.region)
+            );
+            Ok(TermOut {
                 object: term.object.clone(),
                 requester: term.requester.clone(),
                 endpoint: term.endpoint.clone(),
@@ -240,14 +246,16 @@ pub fn render(prepared: &Prepared, paths: &Paths) -> Result<String, String> {
                     .source
                     .as_ref()
                     .map(|source| source.image_sha256.clone()),
-                rate_per_s: rate.and_then(cyc),
-                xacts: term.transactions.and_then(cyc),
                 priced,
-                cycles_low: term.low.filter(|_| priced).and_then(cyc),
-                cycles_high: term.high.and_then(cyc),
-            }
+                cycles_low: term
+                    .low
+                    .filter(|_| priced)
+                    .map(|low| cyc(low, &row))
+                    .transpose()?,
+                cycles_high: term.high.map(|high| cyc(high, &row)).transpose()?,
+            })
         })
-        .collect();
+        .collect::<Result<Vec<_>, String>>()?;
 
     let mut candidate = Vec::new();
     for (name, rows) in &prepared.candidates {
@@ -264,30 +272,32 @@ pub fn render(prepared: &Prepared, paths: &Paths) -> Result<String, String> {
             let quiet_source = entry
                 .and_then(|entry| entry.source.as_ref())
                 .filter(|_| row.quiet.is_some());
+            let label = format!("the candidate {name} in {}", row.region);
             candidate.push(CandidateOut {
                 object: name.clone(),
                 region: row.region.clone(),
                 declared: row.declared,
                 chosen: prepared.is_chosen(name, &row.region).then_some(true),
                 contention,
-                contention_low: priced.and_then(|cost| cyc(cost.low)),
+                contention_low: priced.map(|cost| cyc(cost.low, &label)).transpose()?,
                 contention_high: priced
                     .filter(|_| unpriced == 0)
-                    .and_then(|cost| cyc(cost.high)),
+                    .map(|cost| cyc(cost.high, &label))
+                    .transpose()?,
                 unpriced,
                 quiet: if row.quiet.is_some() {
                     "priced"
                 } else {
                     "unknown"
                 },
-                quiet_cyc: row.quiet.and_then(cyc),
+                quiet_cyc: row.quiet.map(|quiet| cyc(quiet, &label)).transpose()?,
                 quiet_campaign: quiet_source.map(|source| source.campaign.clone()),
                 quiet_image: quiet_source.map(|source| source.image_sha256.clone()),
             });
         }
     }
 
-    let total = total(prepared);
+    let total = total(prepared)?;
     let report = Report {
         report_version: 1,
         inputs,
@@ -321,7 +331,11 @@ pub fn render(prepared: &Prepared, paths: &Paths) -> Result<String, String> {
 
 fn unreadable(value: &toml::Value) -> Option<String> {
     match value {
-        toml::Value::String(text) if text.contains(['"', '\\']) => Some(format!("{text:?}")),
+        toml::Value::String(text)
+            if text.contains(['"', '\\']) || text.chars().any(char::is_control) =>
+        {
+            Some(format!("{text:?}"))
+        }
         toml::Value::Integer(number) if *number < 0 => Some(number.to_string()),
         toml::Value::Float(number) if number.is_sign_negative() => Some(number.to_string()),
         toml::Value::Array(items) => items.iter().find_map(unreadable),
@@ -330,7 +344,7 @@ fn unreadable(value: &toml::Value) -> Option<String> {
     }
 }
 
-fn total(prepared: &Prepared) -> Total {
+fn total(prepared: &Prepared) -> Result<Total, String> {
     let Sum {
         low,
         high,
@@ -345,11 +359,15 @@ fn total(prepared: &Prepared) -> Total {
         "priced"
     };
     let work = &prepared.declared.workload;
-    Total {
+    Ok(Total {
         state,
         priced_terms: terms,
-        cycles_low: (state != "none").then(|| cyc(low)).flatten(),
-        cycles_high: (state == "priced").then(|| cyc(high)).flatten(),
+        cycles_low: (state != "none")
+            .then(|| cyc(low, "the total"))
+            .transpose()?,
+        cycles_high: (state == "priced")
+            .then(|| cyc(high, "the total"))
+            .transpose()?,
         deadline_share_percent: prepared.declared.deadline_cycles.and_then(|deadline| {
             format!(
                 "{:.1}",
@@ -358,7 +376,7 @@ fn total(prepared: &Prepared) -> Total {
             .parse()
             .ok()
         }),
-    }
+    })
 }
 
 #[cfg(test)]
@@ -381,5 +399,111 @@ mod tests {
             assert!(unreadable(&document(bad)).is_some(), "{bad}");
         }
         assert_eq!(unreadable(&document("a = \"plain\"\nb = [1, 2.5]")), None);
+    }
+
+    /// the reference audit in its TOML form after one edit to a copy of laxity.toml and one to the characterisation, each a replacement that must match once.
+    fn rendered_with(
+        slug: &str,
+        config: Option<(&str, &str)>,
+        characterisation: Option<(&str, &str)>,
+    ) -> Result<String, String> {
+        use laxity_core::characterisation::Characterisation;
+        use laxity_core::profile::Profile;
+        use std::path::Path;
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let edited = |path: &Path, edit: Option<(&str, &str)>| {
+            let text = std::fs::read_to_string(path).unwrap();
+            match edit {
+                Some((from, to)) => {
+                    assert_eq!(
+                        text.matches(from).count(),
+                        1,
+                        "{from:?} in {}",
+                        path.display()
+                    );
+                    text.replacen(from, to, 1)
+                }
+                None => text,
+            }
+        };
+        let profile_path = root.join("profiles/stm32u585.toml");
+        let characterisation_path = root.join("profiles/stm32u585.characterisation.toml");
+        let profile = Profile::from_toml(&edited(&profile_path, None)).unwrap();
+        let characterisation =
+            Characterisation::from_toml(&edited(&characterisation_path, characterisation)).unwrap();
+        let table = root.join("profiles/stm32u585.objects.toml");
+        let path =
+            std::env::temp_dir().join(format!("laxity-report-{slug}-{}.toml", std::process::id()));
+        std::fs::write(&path, edited(&root.join("laxity.toml"), config)).unwrap();
+        let prepared = crate::render::prepare(
+            crate::Objects::Table(&table),
+            &profile,
+            &characterisation,
+            path.to_str(),
+            None,
+            &[],
+            None,
+        );
+        std::fs::remove_file(&path).unwrap();
+        let paths = super::Paths {
+            profile: &profile_path,
+            characterisation: &characterisation_path,
+        };
+        super::render(&prepared?, &paths)
+    }
+
+    /// a term row carries what the text form prints beside it and nothing more, since a number only the TOML form holds is one a reader of the text cannot check.
+    #[test]
+    fn a_priced_term_row_has_exactly_the_keys_the_text_form_prints() {
+        // the reference places both objects at run time, so the stack is declared at link time in SRAM3 here to give the cost table a row.
+        let from = "movable = true\nregions = [\"sram1\", \"sram2\", \"sram3\"]\nnote";
+        let rendered =
+            rendered_with("term-keys", Some((from, "region = \"sram3\"\nnote")), None).unwrap();
+        let document = document(&rendered);
+        let row = document["term"]
+            .as_array()
+            .and_then(|rows| {
+                rows.iter()
+                    .find(|row| row["basis"].as_str() == Some("measured"))
+            })
+            .unwrap_or_else(|| panic!("no measured term in {rendered}"));
+        let mut keys: Vec<&str> = row.as_table().unwrap().keys().map(String::as_str).collect();
+        keys.sort();
+        assert_eq!(
+            keys,
+            [
+                "basis",
+                "campaign",
+                "cycles_high",
+                "cycles_low",
+                "endpoint",
+                "image",
+                "object",
+                "priced",
+                "region",
+                "requester",
+                "value"
+            ],
+            "{rendered}"
+        );
+    }
+
+    /// the restricted reader reads no escape, and the TOML crate writes a tab or a newline in a string as one, so a control character is refused like a quote.
+    #[test]
+    fn a_control_character_in_a_string_is_refused() {
+        for bad in ["a = \"tab\\there\"", "a = [ { b = \"line\\nbreak\" } ]"] {
+            assert!(unreadable(&document(bad)).is_some(), "{bad}");
+        }
+    }
+
+    /// a cycle count that is not a finite number has no TOML integer, and dropping its key would read as a row that was never priced, so the row is named in an error instead.
+    #[test]
+    fn a_cycle_count_that_is_not_finite_is_an_error_naming_its_row() {
+        let result = rendered_with("non-finite", None, Some(("value = 0.146", "value = 1e308")));
+        let error = match result {
+            Ok(text) => panic!("the infinite count was written or dropped: {text}"),
+            Err(error) => error,
+        };
+        assert!(error.contains("arena in sram3"), "{error}");
     }
 }

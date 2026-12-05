@@ -1,6 +1,6 @@
 # laxity, the operator command
 
-`laxity` is one command that finds the board, works out which profile describes it, audits placements and drives the scripts already in `tools/`. The binary built from `crates/laxity` owns `audit`, `console`, `characterise` and `tui`. Every other subcommand is handed to the Python script `tools/laxity` untouched, so the build, the flash, the capture and the analysis keep one definition each and the command cannot drift away from them.
+`laxity` is one command that finds the board, works out which profile describes it, audits placements and drives the scripts already in `tools/`. The binary built from `crates/laxity` owns `audit`, `console`, `characterise`, `summary`, `paper` and `tui`. Every other subcommand is handed to the Python script `tools/laxity` untouched, so the build, the flash, the capture and the analysis keep one definition each and the command cannot drift away from them.
 
 The binary needs a Rust toolchain to build. The script needs Python 3 and the standard library only, with no virtual environment and nothing to install.
 
@@ -60,6 +60,24 @@ The characterisation sits apart from the topology, in `profiles/<platform>.chara
 `laxity audit --explain` prints the arithmetic under every priced row: each coefficient with its basis and source, times the transaction rate `laxity.toml` declares, times the window in seconds, summed to the cycles on the row. An overlap that carries no number is named after the sum.
 
 `laxity audit --check-deadline` ends the report with a verdict against the workload's deadline. Each run-time object counts at its most expensive declared candidate unless `--place` puts it elsewhere, and the window plus the priced cost is compared with the deadline. The command exits 0 when that fits, 3 when it exceeds the deadline and 4 when an overlap with no number leaves no upper bound, so a script can branch on the code. Under `--format toml` the verdict goes to stderr and stdout stays a TOML document. A workload that declares no deadline is refused with exit 1.
+
+## The viewer
+
+`laxity tui` reads one source: `--udp PORT`, `--serial [PATH]`, `--file PATH` or `--demo NAME`. With no source on a terminal it opens the home screen, and so does `laxity` with no arguments. The home screen lists New session, Load capture, Audit, Help and Quit. New session reads a board over serial or over UDP on port 50505 and records like any live source. Load capture lists the built-in demos first, then the recordings under `recordings/` and the campaign captures under `results/raw/`, each newest first by name, and replays the one you choose without recording it. Audit opens the placement audit of the `laxity.toml` found from the current directory. In a session the home screen opened, `Esc` goes back to the home screen. Outside a terminal, `laxity tui` with no source refuses with exit 1 and `laxity` with no arguments prints the help and exits 2, so a script never waits on a screen.
+
+`--demo NAME` replays one of three streams built into the binary: `baseline`, `same-region-contention` or `cross-region-contention`. Each is the simulator's output for that scenario at seed 1, and `./tools/laxity-sim/test.sh` fails when a fresh simulator run no longer matches the copy in `crates/laxity-tui/demo/`.
+
+```sh
+laxity tui --demo same-region-contention
+laxity tui --demo baseline --screen memory --size 100x30
+laxity tui --screen audit
+```
+
+`--screen NAME` reads a `--file` or `--demo` source to its end, prints one frame of `home`, `help`, `telemetry`, `memory` or `audit` as text and exits, with no terminal needed. `--size COLSxROWS` sets the frame, 120x40 by default. The same input prints the same text every time, which is what the screen goldens under `crates/laxity-tui/tests/screens/` compare against.
+
+A session that records also writes a session log beside the recording, at the same path with `.log` in place of the extension. Its first line names the source, the recording and the start time in Unix seconds. Every later line starts with the seconds since the start, to the millisecond, and holds one line the log pane received or one host event: a source that failed to open, a recording error, or the end of the session with its byte and frame counts. A live session always records and so always writes a log, while a replay or a demo writes one only under `--record`. A recording whose name already ends in `.log` gets no log, since the log would take its name.
+
+`tools/happy-path.sh` runs the path you take without a board, from the repository root. It builds `laxity` and the simulator, reads a fresh simulator stream, prints the home, telemetry and audit screens, runs the audit, its deadline check for two placements and its TOML form, and writes the paper's numbers into a temporary directory. Each step shows its command, its output and `PASS` or `FAIL` against the exit code and text it should give. The whole output goes to `target/happy-path.log`, and the script exits 1 when any step failed.
 
 ## Choosing between boards
 

@@ -40,3 +40,57 @@ fn a_placement_within_the_deadline_exits_0_and_keeps_the_toml_clean() {
     assert!(!stdout.contains("deadline within"), "{stdout}");
     assert!(stderr.contains("deadline within"), "{stderr}");
 }
+
+/// a deadline below the window is exceeded by the window alone, whatever the placement costs, and the binary says so with exit 3.
+#[test]
+fn a_deadline_below_the_window_exits_3() {
+    let root = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
+        .canonicalize()
+        .unwrap();
+    let declared = std::fs::read_to_string(root.join("laxity.toml")).unwrap();
+    let field = |key: &str| -> u64 {
+        let line = declared
+            .lines()
+            .find(|line| line.starts_with(&format!("{key} = ")))
+            .unwrap_or_else(|| panic!("no {key} in laxity.toml"));
+        line[key.len() + 3..].parse().unwrap()
+    };
+    let (window, deadline) = (field("window_cycles"), field("deadline_cycles"));
+    let table = "object_table = \"profiles/stm32u585.objects.toml\"";
+    assert_eq!(declared.matches(table).count(), 1);
+    // the copy sits outside the tree, so every path it reads is written out in full, and the elf it still names is not a file there, which leaves the committed table.
+    let copy = declared
+        .replacen(
+            table,
+            &format!(
+                "object_table = \"{0}/profiles/stm32u585.objects.toml\"\nprofile = \"{0}/profiles/stm32u585.toml\"\ncharacterisation = \"{0}/profiles/stm32u585.characterisation.toml\"",
+                root.display()
+            ),
+            1,
+        )
+        .replacen(
+            &format!("deadline_cycles = {deadline}"),
+            &format!("deadline_cycles = {}", window - 1),
+            1,
+        );
+    let dir = std::env::temp_dir().join(format!("laxity-deadline-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("laxity.toml"), copy).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_laxity"))
+        .args(["audit", "--place", "stack=sram1", "--check-deadline"])
+        .current_dir(&dir)
+        .output()
+        .expect("the laxity binary runs");
+    std::fs::remove_dir_all(&dir).unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(3), "{stdout}{stderr}");
+    assert!(
+        stdout
+            .lines()
+            .last()
+            .unwrap_or_default()
+            .starts_with("deadline exceeded"),
+        "{stdout}"
+    );
+}

@@ -35,6 +35,8 @@ Both runs come from uncommitted working trees, built at -O0 with a 2,944-byte ar
 
 The firmware selects an arena, reads the Cortex-M33 cycle counter around the inference call and writes the result to the telemetry ring after the call. The interval can include thread preemption as well as memory contention. Comparing each placement against its own baseline with the aggressor off is what makes the measurement useful for attribution.
 
+On a terminal, `laxity` with no arguments opens the viewer's home screen. From there you can replay one of three demo streams built into the binary, open the placement audit of the `laxity.toml` found from the current directory, load a recording or start a session with a board. Outside a terminal, `laxity` with no arguments prints the help and exits 2. `tools/happy-path.sh` runs the path you take without a board, from the build to the paper's numbers, and checks every step against the exit code and text it should give.
+
 ## The cost of sharing a bank
 
 The cost model follows the workload's objects and the competing requester's traffic. For each bank an object shares with the requester, the audit applies that object's contention coefficient. Moving an object within the same bank does not change the estimate. The model adds a separate term when the DMA descriptor page shares a bank with the workload, and a quiet charge once per occupied bank when no requester is running.
@@ -91,7 +93,7 @@ To price one candidate as the placement, run `laxity audit --place stack=sram1`,
 
 ## Watch and record a run
 
-Install the host command from the repository root and check the toolchain and attached board. The installer uses Cargo to build `laxity` into `~/.local/bin` and prints the PATH entry if needed. The command runs `audit`, `console`, `characterise` and `tui` itself and hands the board subcommands to `tools/laxity`, a Python script with no pip dependencies.
+Install the host command from the repository root and check the toolchain and attached board. The installer uses Cargo to build `laxity` into `~/.local/bin` and prints the PATH entry if needed. The command runs `audit`, `console`, `characterise`, `summary`, `paper` and `tui` itself and hands the board subcommands to `tools/laxity`, a Python script with no pip dependencies.
 
 ```sh
 ./tools/install.sh

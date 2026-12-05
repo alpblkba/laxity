@@ -3,7 +3,7 @@
 use super::*;
 
 /// where a live session records when it is not told where, relative to the directory it was launched from.
-const RECORDINGS: &str = "recordings";
+pub(crate) const RECORDINGS: &str = "recordings";
 
 pub(crate) fn next_record_path() -> PathBuf {
     let plain = Path::new(RECORDINGS).join("telemetry.bin");

@@ -1,0 +1,40 @@
+╭ help ────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│keys on the home screen:                                                                                              │
+│  up, down, enter  choose an entry                                                                                    │
+│  n, l, a, h, q    choose New session, Load capture, Audit, Help or Quit directly                                     │
+│  esc              back one level, and from a session the home screen opened, back to it                              │
+│  q, ctrl-c        quit from the home screen or from a session it opened                                              │
+│                                                                                                                      │
+│keys in a session:                                                                                                    │
+│  m                next view: telemetry, memory, audit                                                                │
+│  esc              back to the home screen when it opened the session, otherwise quit                                 │
+│  q, ctrl-c        quit                                                                                               │
+│                                                                                                                      │
+│keys in the memory view:                                                                                              │
+│  up, down         select a logical memory region                                                                     │
+│  tab              change the metric                                                                                  │
+│                                                                                                                      │
+│keys in the audit view:                                                                                               │
+│  up, down         select an object                                                                                   │
+│  tab              switch between the overlaps and what the object would cost in each region                          │
+│  p                show or hide the provenance of each overlap                                                        │
+│                                                                                                                      │
+│sources:                                                                                                              │
+│  --udp PORT       listen on 0.0.0.0:PORT                                                                             │
+│  --serial [PATH]  read 921600 8N1; auto-detect one ST-LINK when omitted                                              │
+│  --file PATH      replay a byte-for-byte capture at demo pace                                                        │
+│  --demo NAME      replay a built-in demo: baseline, same-region-contention or cross-region-contention                │
+│                                                                                                                      │
+│for the commands, run laxity --help                                                                                   │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭ keys ────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│                                                 esc back   ·   q quit                                                │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯

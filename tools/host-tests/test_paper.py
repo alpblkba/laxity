@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """check the paper generator's renderers on plain data, without captures."""
 
+import io
 import pathlib
 import re
 import sys
@@ -53,6 +54,19 @@ def rendered():
     macros.add("lxBandwidthBase", paper.gap("the control capture"), "measured, no capture found")
     out.append(macros.text())
     return out
+
+
+def make_dirs(tmp):
+    """an empty captures directory and an empty output directory under tmp."""
+    captures, out = pathlib.Path(tmp) / "captures", pathlib.Path(tmp) / "out"
+    captures.mkdir()
+    out.mkdir()
+    return captures, out
+
+
+def generate(captures, out):
+    """the generator on this repository's configuration and its committed audit, which is what laxity paper hands it."""
+    return paper.generate(ROOT, ROOT / "paper" / "generated" / "audit.toml", captures, out)
 
 
 class PaperTests(unittest.TestCase):
@@ -164,6 +178,64 @@ class PaperTests(unittest.TestCase):
                 with patch.object(paper.telemetry_parse, "parse", return_value=(None, None, None, records)):
                     with self.assertRaises(ValueError, msg=name):
                         paper.point_medians(paper.Inputs(base, base), run)
+
+    def test_tex_escapes_braces_tildes_and_carets(self):
+        self.assertEqual(paper.tex("a{b}c~d^e"), "a\\{b\\}c\\textasciitilde{}d\\textasciicircum{}e")
+
+    def test_a_type_error_stops_the_run_rather_than_becoming_a_gap(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            captures, out = make_dirs(tmp)
+            # point_medians runs only inside attempt(), so what reaches the caller here is what attempt() let through.
+            with patch.object(paper, "point_medians", side_effect=TypeError("a bug in the generator")):
+                with self.assertRaises(TypeError):
+                    generate(captures, out)
+
+    def test_an_object_with_no_point_below_the_fit_ceiling_loses_its_fitted_line_and_says_so(self):
+        # one arena only cell with points on both sides of the ceiling and one stack only cell with every point above it.
+        def cell(name, arena, stack, xacts):
+            rows = [{"point": i + 1, "label": "p%d" % (i + 1), "xact_s": x, "delta": x / 1000.0} for i, x in enumerate(xacts)]
+            return {"dir": name, "base": 320320, "cyccnt_hz": 160000000, "rows": rows,
+                    "kv": {"campaign": paper.DATA_CAMPAIGN, "experiment": "cell", "arena_region": arena, "stack_region": stack, "aggressor_region": arena if stack != arena else "sram3"}}
+        ceiling = paper.campaign_report.FIT_MAX_XACT
+        caps = [cell("20260101T000000Z-df-a1", "sram1", "sram2", [ceiling // 2, ceiling * 2]),
+                cell("20260101T000100Z-df-s1", "sram2", "sram1", [ceiling * 2, ceiling * 4]),
+                cell("20260101T000200Z-df-s2", "sram2", "sram1", [ceiling // 2, ceiling * 2])]
+        for stack_only in caps[1:]:
+            stack_only["kv"]["aggressor_region"] = "sram1"
+        with tempfile.TemporaryDirectory() as tmp:
+            captures, out = make_dirs(tmp)
+            (captures / "20260101T000000Z-df-a1").mkdir()
+            with patch.object(paper.campaign_report, "captures", return_value=caps), \
+                 patch.object(paper.campaign_report, "descriptor_cells", return_value={}), \
+                 patch.object(paper.campaign_report, "gate_rows", return_value=[]):
+                generate(captures, out)
+            figure = (out / "figures" / "fit-data.tex").read_text()
+        self.assertIn("fit-data-arena-line.dat", figure)
+        self.assertNotIn("fit-data-stack-line.dat", figure)
+        self.assertIn("20260101T000100Z-df-s1 has no point below the fit ceiling", figure)
+
+    def test_a_run_removes_what_an_earlier_run_wrote_and_this_one_did_not(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            captures, out = make_dirs(tmp)
+            stale = out / "figures" / "stride.tex"
+            foreign = out / "figures" / "by-hand.tex"
+            stale.parent.mkdir(parents=True)
+            stale.write_text(paper.comment("%") + "\n")
+            foreign.write_text("% written by hand\n")
+            with patch("sys.stderr", new_callable=io.StringIO) as err:
+                generate(captures, out)
+            self.assertFalse(stale.exists())
+            self.assertTrue(foreign.exists())
+            self.assertIn("figures/stride.tex", err.getvalue())
+
+    def test_a_refused_string_leaves_the_output_directory_as_it_was(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            captures, out = make_dirs(tmp)
+            (out / "kept.txt").write_text("before\n")
+            with patch.object(paper, "preview", return_value="a -- b\n"):
+                with self.assertRaises(ValueError):
+                    generate(captures, out)
+            self.assertEqual(sorted(p.name for p in out.rglob("*")), ["kept.txt"])
 
     def test_no_rendered_string_carries_a_double_hyphen_or_a_non_ascii_character(self):
         for text in rendered():

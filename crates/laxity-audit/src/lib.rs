@@ -6,7 +6,7 @@
 pub mod render;
 pub mod report;
 
-use laxity_core::application::{ApplicationDocument, SymbolKind};
+use laxity_core::application::{self, ApplicationDocument, SymbolKind};
 use laxity_core::characterisation::{Basis, Characterisation, Source};
 use laxity_core::cost::{cost, quiet_cost, Cost, QuietCost, Requester};
 use laxity_core::placement::{Address, Placement};
@@ -14,7 +14,7 @@ use laxity_core::profile::Profile;
 use laxity_elf::AllocatedObject;
 use laxity_types::Region;
 use serde::Serialize;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// where a placement came from, which the audit is told rather than guesses from an extension.
 ///
@@ -68,6 +68,112 @@ impl<'a> Objects<'a> {
             }
         }
     }
+}
+
+/// what an audit reads, from the command line or from the laxity.toml found by walking up.
+pub struct AuditInputs {
+    pub source: PathBuf,
+    pub table: bool,
+    pub profile: PathBuf,
+    pub characterisation: PathBuf,
+    pub config: Option<String>,
+    pub audited: Option<String>,
+}
+
+/// what discovery found: the inputs, the object table the configuration declares when that is a file, and the lines laxity audit prints on stderr, returned rather than printed so that laxity paper can stay silent and the viewer can show them on its screen.
+pub struct Discovered {
+    pub inputs: AuditInputs,
+    pub object_table: Option<PathBuf>,
+    pub found: Vec<String>,
+}
+
+/// the audit with nothing on the command line, which is what pointing the tool at a project means.
+///
+/// the four paths the explicit form takes are all derivable: the configuration says the platform and the ELF, and the profile and its characterisation follow by convention from the platform. what the caller supplies is the directory they are standing in, and the configuration that governs it is found by walking up the way cargo and git find theirs.
+pub fn discover(here: &Path) -> Result<Discovered, String> {
+    let config = application::discover(here)?;
+    let document = ApplicationDocument::load(config.to_str().unwrap_or_default())?;
+
+    // the binary is preferred when both are declared and present, since what a machine links is the ground truth for that machine, and the table is what a clone that cannot build the firmware audits from instead. which one was taken is in the found lines below, because a silent choice between two sources is the thing that wastes an afternoon.
+    let elf = document.elf_path(&config).filter(|path| path.is_file());
+    let table = document
+        .object_table_path(&config)
+        .filter(|path| path.is_file());
+    let source = match (&elf, &table) {
+        (Some(path), _) => Objects::Elf(path),
+        (None, Some(path)) => Objects::Table(path),
+        (None, None) => return Err(no_source(&config, &document)),
+    };
+    let profile_path = document.profile_path(&config)?;
+    let characterisation_path = document.characterisation_path(&config)?;
+    // what it found goes beside the report, not into it. a tool that resolves four paths on its own and names none of them is a tool nobody can check, and a report that differs by how it was invoked is a report nobody can diff.
+    let mut found = vec![format!("laxity audit: found {}", config.display())];
+    found.push(format!(
+        "             objects from the {} {}",
+        source.label(),
+        source.path().display()
+    ));
+    // the source that was declared and not taken is named too, so that a stale table beside a fresh binary cannot look like the only thing the audit could have read.
+    if let Some(unused) = match source {
+        Objects::Elf(_) => document.object_table_path(&config),
+        Objects::Table(_) => document.elf_path(&config),
+    } {
+        found.push(format!(
+            "             {} is declared too and was not read{}",
+            unused.display(),
+            if unused.is_file() {
+                ""
+            } else {
+                ", and is not a file"
+            }
+        ));
+    }
+    found.push(format!("             profile {}", profile_path.display()));
+    found.push(format!(
+        "             characterisation {}",
+        characterisation_path.display()
+    ));
+    Ok(Discovered {
+        inputs: AuditInputs {
+            source: source.path().to_path_buf(),
+            table: matches!(source, Objects::Table(_)),
+            profile: profile_path,
+            characterisation: characterisation_path,
+            config: Some(config.to_str().unwrap_or_default().to_string()),
+            audited: None,
+        },
+        object_table: table.clone(),
+        found,
+    })
+}
+
+/// why there is nothing to audit, naming every path the configuration declared so that a typo in one of them is visible rather than reported as an absence.
+fn no_source(config: &Path, document: &ApplicationDocument) -> String {
+    let declared: Vec<String> = [
+        ("elf", &document.elf),
+        ("object_table", &document.object_table),
+    ]
+    .into_iter()
+    .filter_map(|(key, value)| {
+        let value = value.as_deref()?;
+        let path = if key == "elf" {
+            document.elf_path(config)
+        } else {
+            document.object_table_path(config)
+        }?;
+        Some(format!(
+            "declares {key} = {value:?}, which is {} from there and is not a file",
+            path.display()
+        ))
+    })
+    .collect();
+    if declared.is_empty() {
+        return format!(
+            "{} declares neither elf nor object_table, so there is nothing to audit",
+            config.display()
+        );
+    }
+    format!("{} {}", config.display(), declared.join(", and "))
 }
 
 /// one object of the model, and the symbols of the source that make it up. an object is several symbols when the thing the characterisation names is not one symbol, which is how the 88 bytes of runtime state are four of them.

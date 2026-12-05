@@ -1,0 +1,40 @@
+╭ laxity ──────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│> New session   read a board over serial or UDP, recording under recordings/ as a live source always does             │
+│  Load capture  replay a built-in demo, a recording or a campaign capture, recording nothing                          │
+│  Audit         the placement audit of the laxity.toml found from here                                                │
+│  Help          the keys of every screen and the source flags                                                         │
+│  Quit          leave the viewer                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭ keys ────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│                           up, down and enter choose   ·   n, l, a, h or q chooses directly                           │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯

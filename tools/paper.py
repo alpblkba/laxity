@@ -82,9 +82,9 @@ def gap(what):
 
 def tex(text):
     """plain text with the characters TeX would read as markup escaped."""
-    for char, escaped in (("\\", "\\textbackslash{}"), ("&", "\\&"), ("%", "\\%"), ("#", "\\#"), ("_", "\\_"), ("$", "\\$")):
-        text = text.replace(char, escaped)
-    return text
+    # one pass per character, so the braces the backslash and the tilde are given are never escaped again.
+    return "".join({"\\": "\\textbackslash{}", "&": "\\&", "%": "\\%", "#": "\\#", "_": "\\_", "$": "\\$",
+                    "{": "\\{", "}": "\\}", "~": "\\textasciitilde{}", "^": "\\textasciicircum{}"}.get(char, char) for char in text)
 
 
 def spell(text, upper=False):
@@ -366,13 +366,10 @@ def shared_bank(inputs, profile):
     return deltas, percents, spreads, sizes, images, dirty, used
 
 
-def write(out, relative, text):
-    path = out / relative
-    path.parent.mkdir(parents=True, exist_ok=True)
+def check(relative, text):
     text.encode("ascii")
     if "--" in text:
         raise ValueError("%s would carry a double hyphen, which TeX sets as a dash" % relative)
-    path.write_text(text)
 
 
 def generate(root, audit_path, captures_dir, out):
@@ -388,7 +385,7 @@ def generate(root, audit_path, captures_dir, out):
         """a macro whose value may not be computable, which then becomes a gap naming what was looked for."""
         try:
             m(name, compute(), provenance)
-        except (KeyError, IndexError, ValueError, OSError, TypeError, ZeroDivisionError) as error:
+        except (KeyError, IndexError, ValueError, OSError, ZeroDivisionError) as error:
             m(name, gap("%s: %s" % (provenance.split(",")[0], tex(str(error).strip("'")))), provenance)
 
     audit = laxity_toml.loads(inputs.read_text(audit_path))
@@ -440,13 +437,20 @@ def generate(root, audit_path, captures_dir, out):
         cells.sort(key=lambda c: c["dir"])
         fit_cells[obj] = cells
         ks = [campaign_report.coefficient(c)[0] for c in cells]
+        unfit = ", ".join(c["dir"] for c, k in zip(cells, ks) if k is None)
+
+        # a cell with no point below the fit ceiling has no slope, and a mean over the others is not the mean the characterisation took, so each macro built on the slopes becomes a gap naming that cell.
+        def slopes(ks=ks, unfit=unfit):
+            if unfit:
+                raise ValueError("%s has no point below the fit ceiling" % unfit)
+            return ks
         names = ", ".join(c["dir"] for c in cells) or "none found"
         source = "measured, %s, image %s, captures %s" % (DATA_CAMPAIGN, campaigns.get(DATA_CAMPAIGN, {}).get("image_sha256", "unknown")[:8], names)
         title = spell(obj)
-        attempt("lxCoef%sData" % title, source, lambda obj=obj, ks=ks: checked(char_value(obj, "gpdma1", "data"), sum(ks) / len(ks), "the %s data coefficient" % obj))
+        attempt("lxCoef%sData" % title, source, lambda obj=obj, slopes=slopes: checked(char_value(obj, "gpdma1", "data"), sum(slopes()) / len(slopes()), "the %s data coefficient" % obj))
         attempt("lxCells%sData" % title, source, lambda ks=ks: "%d" % len(ks) if ks else gap("no %s cell" % DATA_CAMPAIGN))
-        attempt("lxArenaSpreadLow" if obj == "arena" else "lxStackSpreadLow", source, lambda ks=ks: coefficient_text(min(ks)))
-        attempt("lxArenaSpreadHigh" if obj == "arena" else "lxStackSpreadHigh", source, lambda ks=ks: coefficient_text(max(ks)))
+        attempt("lxArenaSpreadLow" if obj == "arena" else "lxStackSpreadLow", source, lambda slopes=slopes: coefficient_text(min(slopes())))
+        attempt("lxArenaSpreadHigh" if obj == "arena" else "lxStackSpreadHigh", source, lambda slopes=slopes: coefficient_text(max(slopes())))
 
     # the descriptor table of the closing campaign
     descriptor = dict((name, cell) for name, cell in campaign_report.descriptor_cells(caps).items() if cell["campaign"] == DESCRIPTOR_CAMPAIGN)
@@ -497,13 +501,14 @@ def generate(root, audit_path, captures_dir, out):
     headline = by_dir.get(HEADLINE)
     source = "measured, %s, image %s, captures %s" % (headline["kv"].get("campaign") if headline else "unknown", headline["kv"].get("image_sha256", "")[:8] if headline else "unknown", HEADLINE)
 
+    # by_dir[HEADLINE] rather than headline, so that a missing capture is a KeyError naming it and becomes a gap.
     def headline_point():
-        return dict((r["point"], r) for r in headline["rows"])[HEADLINE_POINT]
+        return dict((r["point"], r) for r in by_dir[HEADLINE]["rows"])[HEADLINE_POINT]
     attempt("lxHeadlineRate", source, lambda: "%.1f" % (headline_point()["xact_s"] / 1e6))
-    attempt("lxHeadlineOff", source, lambda: thin(exact(headline["base"])))
+    attempt("lxHeadlineOff", source, lambda: thin(exact(by_dir[HEADLINE]["base"])))
     attempt("lxHeadlineOn", source, lambda: thin(exact(headline_point()["median"])))
-    attempt("lxHeadlineDelta", source, lambda: thin(exact(headline_point()["median"]) - exact(headline["base"])))
-    attempt("lxHeadlinePercent", source, lambda: "%.1f" % (100.0 * (headline_point()["median"] - headline["base"]) / headline["base"]))
+    attempt("lxHeadlineDelta", source, lambda: thin(exact(headline_point()["median"]) - exact(by_dir[HEADLINE]["base"])))
+    attempt("lxHeadlinePercent", source, lambda: "%.1f" % (100.0 * (headline_point()["median"] - by_dir[HEADLINE]["base"]) / by_dir[HEADLINE]["base"]))
 
     # the shared bank
     try:
@@ -668,7 +673,7 @@ def generate(root, audit_path, captures_dir, out):
     tables["audit-candidates"] = table("lllrr", ["object", "region", "declared", "contention, cycles", "quiet, cycles"], rows)
 
     # figures
-    series, saturated = [], []
+    series, saturated, notes = [], [], []
     for obj, mark in (("arena", "blue, mark=*"), ("stack", "red, mark=square*")):
         fitted = []
         for cap in fit_cells[obj]:
@@ -680,13 +685,16 @@ def generate(root, audit_path, captures_dir, out):
                 (saturated if r["xact_s"] > campaign_report.FIT_MAX_XACT else fitted).append(point)
         series.append((obj, "only marks, " + mark, obj, ["xacts", "delta"], fitted))
         ks = [campaign_report.coefficient(c)[0] for c in fit_cells[obj]]
-        if fitted and ks:
+        unfit = ", ".join(c["dir"] for c, k in zip(fit_cells[obj], ks) if k is None)
+        if unfit:
+            notes.append("the %s line is left out, since %s has no point below the fit ceiling" % (obj, unfit))
+        elif fitted and ks:
             end = max(float(p[0]) for p in fitted)
             slope = sum(ks) / len(ks)
             series.append((obj + "-line", mark.split(",")[0] + ", no marks", None, ["xacts", "delta"], [["0.0", "0.0"], ["%.1f" % end, "%.1f" % (slope * end)]]))
     series.append(("saturated", "only marks, mark=o, black", "above the fit ceiling", ["xacts", "delta"], saturated))
     if any(rows for _, _, _, _, rows in series):
-        figures["fit-data"] = picture("fit-data", ["xlabel={aggressor transactions per window}", "ylabel={median delta, cycles}", "legend pos=north west", "legend cell align=left"], series)
+        figures["fit-data"] = picture("fit-data", ["xlabel={aggressor transactions per window}", "ylabel={median delta, cycles}", "legend pos=north west", "legend cell align=left"], series, notes)
 
     stride = [c for c in caps if c["kv"].get("sweep") == "stride" and c["kv"].get("victim") == "inference"]
     if stride:
@@ -720,18 +728,34 @@ def generate(root, audit_path, captures_dir, out):
         figures["audit-candidates"] = picture("audit-candidates", ["ybar", "symbolic x coords={%s}" % ",".join(used_regions), "xtick=data", "ymin=0", "ylabel={contention plus quiet, cycles}", "legend pos=north west", "legend cell align=left"],
                                               [(s, "ybar, " + o, l, h, r) for s, o, l, h, r in bars], ["left out or qualified: " + note for note in left_out])
 
-    # write everything
-    write(out, "macros.tex", macros.text())
-    for name, text in sorted(tables.items()):
-        write(out, "tables/%s.tex" % name, text)
-    for name, (text, files) in sorted(figures.items()):
-        write(out, "figures/%s.tex" % name, text)
-        for file, content in sorted(files.items()):
-            write(out, "data/%s" % file, content)
-    for name, text in sorted(paragraphs.items()):
-        write(out, "paragraphs/%s.tex" % name, comment("%") + "\n" + text + "\n")
-    write(out, "preview.tex", preview(sorted(tables), sorted(figures), sorted(paragraphs)))
-    write(out, "inputs.txt", inputs.listing())
+    # every file is rendered and checked before the first is written, so a refused string leaves the output directory as it was.
+    files = {"macros.tex": macros.text()}
+    for name, text in tables.items():
+        files["tables/%s.tex" % name] = text
+    for name, (text, data_files) in figures.items():
+        files["figures/%s.tex" % name] = text
+        for file, content in data_files.items():
+            files["data/%s" % file] = content
+    for name, text in paragraphs.items():
+        files["paragraphs/%s.tex" % name] = comment("%") + "\n" + text + "\n"
+    files["preview.tex"] = preview(sorted(tables), sorted(figures), sorted(paragraphs))
+    files["inputs.txt"] = inputs.listing()
+    for relative, text in sorted(files.items()):
+        check(relative, text)
+    for relative, text in sorted(files.items()):
+        (out / relative).parent.mkdir(parents=True, exist_ok=True)
+        (out / relative).write_text(text)
+    # a file an earlier run wrote and this one did not would still be read by name and print what the inputs no longer give, and a file without the header is not the generator's to remove.
+    headers = set((comment(mark) + "\n").encode() for mark in ("%", "#"))
+    for path in sorted(p for p in out.rglob("*") if p.is_file()):
+        relative = path.relative_to(out).as_posix()
+        if relative in files:
+            continue
+        with path.open("rb") as handle:
+            if handle.readline() not in headers:
+                continue
+        path.unlink()
+        print("removed %s, which an earlier run wrote and this one did not" % relative, file=sys.stderr)
     return 0
 
 

@@ -8,8 +8,7 @@ mod summary;
 
 use laxity_audit::render::{prepare, text, verdict};
 use laxity_audit::report::{self as toml_form, Paths};
-use laxity_audit::Objects;
-use laxity_core::application::{self, ApplicationDocument};
+use laxity_audit::{AuditInputs, Objects};
 use laxity_core::characterisation::Characterisation;
 use laxity_core::profile::Profile;
 use std::os::unix::process::CommandExt;
@@ -35,6 +34,13 @@ const TUI_HELP: &str = "tui [options]  the telemetry viewer, laxity tui --help f
 #[cfg(not(feature = "tui"))]
 const TUI_HELP: &str = "tui            the telemetry viewer, left out of this build";
 
+/// the line --help gives the bare command, which only a build with the viewer has.
+#[cfg(feature = "tui")]
+const BARE_HELP: &str =
+    "\n  laxity                     on a terminal, opens the viewer's home screen";
+#[cfg(not(feature = "tui"))]
+const BARE_HELP: &str = "";
+
 fn main() -> ExitCode {
     let mut args: Vec<String> = env::args().skip(1).collect();
     // a global flag rather than a per subcommand one, so that a quoted command is checked by prefixing it rather than by editing it.
@@ -44,6 +50,20 @@ fn main() -> ExitCode {
     }
     let (command, rest) = match args.split_first() {
         None => {
+            // a person at a terminal gets the viewer's home screen, and a script that calls laxity bare still gets the help and exit 2 rather than a screen it would wait on.
+            #[cfg(feature = "tui")]
+            {
+                use std::io::IsTerminal;
+                if !dry_run
+                    && laxity_tui::opens_home(
+                        Vec::new(),
+                        std::io::stdin().is_terminal(),
+                        std::io::stdout().is_terminal(),
+                    )
+                {
+                    return laxity_tui::run_cli(Vec::new());
+                }
+            }
             print_help();
             return ExitCode::from(2);
         }
@@ -209,7 +229,8 @@ fn audit_flags(args: &[String]) -> Result<(AuditFlags, Vec<String>), String> {
                 };
                 flags.place.push((object.to_string(), region.to_string()));
             }
-            "--against" => match args.next() {
+            // a word that begins with -- is the next flag and not a path, so it is refused rather than read as one.
+            "--against" => match args.next().filter(|path| !path.starts_with("--")) {
                 Some(path) => flags.against = Some(PathBuf::from(path)),
                 None => {
                     return Err("--against takes a path to an ELF or an object table".to_string())
@@ -229,16 +250,6 @@ fn audit_flags(args: &[String]) -> Result<(AuditFlags, Vec<String>), String> {
     Ok((flags, paths))
 }
 
-/// what an audit reads, from the command line or from the laxity.toml found by walking up.
-struct AuditInputs {
-    source: PathBuf,
-    table: bool,
-    profile: PathBuf,
-    characterisation: PathBuf,
-    config: Option<String>,
-    audited: Option<String>,
-}
-
 /// what one audit prints, where its verdict goes and the code it exits with.
 struct Audited {
     stdout: String,
@@ -249,7 +260,15 @@ struct Audited {
 fn run_audit(args: &[String]) -> Result<Audited, String> {
     let (flags, paths) = audit_flags(args)?;
     let inputs = match paths.len() {
-        0 => discovered_audit()?,
+        0 => {
+            let here = env::current_dir()
+                .map_err(|error| format!("cannot read the current directory: {error}"))?;
+            let discovered = laxity_audit::discover(&here)?;
+            for line in &discovered.found {
+                eprintln!("{line}");
+            }
+            discovered.inputs
+        }
         1 | 2 => return Err(AUDIT_USAGE.to_string()),
         _ => explicit_audit(&paths),
     };
@@ -307,7 +326,8 @@ fn paper_flags(args: &[String]) -> Result<(Option<PathBuf>, Option<PathBuf>), St
             "--out" => &mut out,
             _ => return Err(format!("unknown argument {arg}, {PAPER_USAGE}")),
         };
-        match args.next() {
+        // a word that begins with -- is the next flag, and taking it as a directory would write into one called --captures.
+        match args.next().filter(|dir| !dir.starts_with("--")) {
             Some(dir) => *slot = Some(PathBuf::from(dir)),
             None => return Err(format!("{arg} takes a directory, {PAPER_USAGE}")),
         }
@@ -320,21 +340,20 @@ fn run_paper(args: &[String]) -> Result<ExitCode, String> {
     let (captures, out) = paper_flags(args)?;
     let here = env::current_dir()
         .map_err(|error| format!("cannot read the current directory: {error}"))?;
-    let config = application::discover(&here)?;
+    let discovered = laxity_audit::discover(&here)?;
+    let config = PathBuf::from(discovered.inputs.config.unwrap_or_default());
     let root = config.parent().unwrap_or(&here).to_path_buf();
-    let document = ApplicationDocument::load(path_str(&config))?;
     // the table and never the ELF, so the paper's numbers do not depend on whether a firmware build sits in the tree, and the audited image is the one the table records.
-    let table = document
-        .object_table_path(&config)
-        .filter(|path| path.is_file())
-        .ok_or_else(|| {
+    let table = discovered.object_table.ok_or_else(|| {
             format!(
                 "{} declares no object_table that is a file, and the paper is audited from the table alone",
                 config.display()
             )
         })?;
-    let profile_path = document.profile_path(&config)?;
-    let characterisation_path = document.characterisation_path(&config)?;
+    let (profile_path, characterisation_path) = (
+        discovered.inputs.profile,
+        discovered.inputs.characterisation,
+    );
     let profile = Profile::from_toml(&read(path_str(&profile_path))?)?;
     let characterisation = Characterisation::from_toml(&read(path_str(&characterisation_path))?)?;
     let prepared = prepare(
@@ -398,93 +417,6 @@ fn explicit_audit(paths: &[String]) -> AuditInputs {
         config,
         audited,
     }
-}
-
-/// the audit with nothing on the command line, which is what pointing the tool at a project means.
-///
-/// the four paths the explicit form takes are all derivable: the configuration says the platform and the ELF, and the profile and its characterisation follow by convention from the platform. what the caller supplies is the directory they are standing in, and the configuration that governs it is found by walking up the way cargo and git find theirs.
-fn discovered_audit() -> Result<AuditInputs, String> {
-    let here = env::current_dir()
-        .map_err(|error| format!("cannot read the current directory: {error}"))?;
-    let config = application::discover(&here)?;
-    let document = ApplicationDocument::load(config.to_str().unwrap_or_default())?;
-
-    // the binary is preferred when both are declared and present, since what a machine links is the ground truth for that machine, and the table is what a clone that cannot build the firmware audits from instead. which one was taken is on stderr below, because a silent choice between two sources is the thing that wastes an afternoon.
-    let elf = document.elf_path(&config).filter(|path| path.is_file());
-    let table = document
-        .object_table_path(&config)
-        .filter(|path| path.is_file());
-    let source = match (&elf, &table) {
-        (Some(path), _) => Objects::Elf(path),
-        (None, Some(path)) => Objects::Table(path),
-        (None, None) => return Err(no_source(&config, &document)),
-    };
-    let profile_path = document.profile_path(&config)?;
-    let characterisation_path = document.characterisation_path(&config)?;
-    // what it found goes to stderr, not into the report. a tool that resolves four paths on its own and names none of them is a tool nobody can check, and a report that differs by how it was invoked is a report nobody can diff.
-    eprintln!("laxity audit: found {}", config.display());
-    eprintln!(
-        "             objects from the {} {}",
-        source.label(),
-        source.path().display()
-    );
-    // the source that was declared and not taken is named too, so that a stale table beside a fresh binary cannot look like the only thing the audit could have read.
-    if let Some(unused) = match source {
-        Objects::Elf(_) => document.object_table_path(&config),
-        Objects::Table(_) => document.elf_path(&config),
-    } {
-        eprintln!(
-            "             {} is declared too and was not read{}",
-            unused.display(),
-            if unused.is_file() {
-                ""
-            } else {
-                ", and is not a file"
-            }
-        );
-    }
-    eprintln!("             profile {}", profile_path.display());
-    eprintln!(
-        "             characterisation {}",
-        characterisation_path.display()
-    );
-    Ok(AuditInputs {
-        source: source.path().to_path_buf(),
-        table: matches!(source, Objects::Table(_)),
-        profile: profile_path,
-        characterisation: characterisation_path,
-        config: Some(path_str(&config).to_string()),
-        audited: None,
-    })
-}
-
-/// why there is nothing to audit, naming every path the configuration declared so that a typo in one of them is visible rather than reported as an absence.
-fn no_source(config: &std::path::Path, document: &ApplicationDocument) -> String {
-    let declared: Vec<String> = [
-        ("elf", &document.elf),
-        ("object_table", &document.object_table),
-    ]
-    .into_iter()
-    .filter_map(|(key, value)| {
-        let value = value.as_deref()?;
-        let path = if key == "elf" {
-            document.elf_path(config)
-        } else {
-            document.object_table_path(config)
-        }?;
-        Some(format!(
-            "declares {key} = {value:?}, which is {} from there and is not a file",
-            path.display()
-        ))
-    })
-    .collect();
-    if declared.is_empty() {
-        return format!(
-            "{} declares neither elf nor object_table, so there is nothing to audit",
-            config.display()
-        );
-    }
-    format!("{} {}", config.display(), declared.join(", and "))
 }
 
 fn path_str(path: &std::path::Path) -> &str {
@@ -552,7 +484,7 @@ fn print_help() {
 the host command for placement audits, telemetry and the board
 
 usage:
-  laxity [--dry-run] <subcommand> [arguments]
+  laxity [--dry-run] <subcommand> [arguments]{BARE_HELP}
 
 --dry-run checks the arguments and exits without touching the board or a file.
 

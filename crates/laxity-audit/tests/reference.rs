@@ -1236,7 +1236,7 @@ fn numbers_in(text: &str) -> Vec<f64> {
         .collect()
 }
 
-/// no number may exist only in the TOML form, since a reader of the text would then have no way to see it. report_version is left out because it numbers the format and not the audit.
+/// each number of the TOML form appears as a value somewhere in the text form, and not necessarily beside the field it belongs to, so it catches a number only the TOML form holds and misses one the text prints under another field. report_version is left out because it numbers the format and not the audit.
 #[test]
 fn every_number_in_the_toml_form_appears_in_the_text_form() {
     fn walk(key: &str, value: &toml::Value, out: &mut Vec<(String, f64)>) {

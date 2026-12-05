@@ -15,24 +15,26 @@ mod capture;
 mod cli;
 mod draw;
 mod format;
+mod home;
 
-pub use cli::{check_cli, run_cli};
+pub use cli::{check_cli, opens_home, run_cli};
 
 use capture::*;
 use cli::*;
 use format::*;
+use home::{Choice, Home, Level};
 
 use std::{
     collections::{BTreeMap, VecDeque},
     fs::{File, OpenOptions},
-    io::{self, Read, Write},
+    io::{self, IsTerminal, Read, Write},
     net::{SocketAddr, UdpSocket},
     path::{Path, PathBuf},
     process::ExitCode,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
+use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::{
     layout::{Alignment, Constraint, Layout, Rect},
     style::{Color, Modifier, Style},
@@ -81,6 +83,19 @@ const SIMULATED_LABEL: &str = "SIMULATED";
 const SIMULATED_RECORD_SEPARATOR: &str = " · ";
 const RECORD_SEPARATOR: &str = "   ·   record ";
 
+/// the simulator streams the viewer carries, written by build/laxity-sim/laxity-sim --scenario NAME --seed 1 and compared with a fresh run by tools/laxity-sim/test.sh.
+const DEMOS: [(&str, &[u8]); 3] = [
+    ("baseline", include_bytes!("../demo/baseline.bin")),
+    (
+        "same-region-contention",
+        include_bytes!("../demo/same-region-contention.bin"),
+    ),
+    (
+        "cross-region-contention",
+        include_bytes!("../demo/cross-region-contention.bin"),
+    ),
+];
+
 enum Input {
     Udp {
         socket: UdpSocket,
@@ -91,11 +106,14 @@ enum Input {
         port: Box<dyn SerialPort>,
         path: PathBuf,
     },
+    /// a capture or a built-in demo, read at the same pace either way.
     File {
-        file: File,
-        path: PathBuf,
+        file: Box<dyn Read>,
+        label: String,
         done: bool,
     },
+    /// nothing to read, which is what --screen draws an empty state from.
+    Idle,
     Broken {
         label: String,
         error: String,
@@ -131,6 +149,8 @@ struct RateMeter {
 struct LogBuffer {
     lines: VecDeque<String>,
     partial: String,
+    /// the session log beside the recording, and the instant its line prefixes count from.
+    file: Option<(File, Instant)>,
 }
 
 struct App {
@@ -171,6 +191,9 @@ struct App {
     selected_object: usize,
     audit_provenance: bool,
     audit_what_if: bool,
+    /// whether the home screen opened this session, and whether esc asked to go back to it.
+    from_home: bool,
+    back_home: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -182,7 +205,10 @@ enum View {
 }
 
 impl Input {
-    fn open(spec: &SourceSpec) -> Self {
+    fn open(spec: Option<&SourceSpec>) -> Self {
+        let Some(spec) = spec else {
+            return Self::Idle;
+        };
         match spec {
             SourceSpec::Udp(port) => match UdpSocket::bind(("0.0.0.0", *port)) {
                 Ok(socket) => match socket.set_nonblocking(true) {
@@ -223,11 +249,16 @@ impl Input {
             }
             SourceSpec::File(path) => match File::open(path) {
                 Ok(file) => Self::File {
-                    file,
-                    path: path.clone(),
+                    file: Box::new(file),
+                    label: format!("file {}", path.display()),
                     done: false,
                 },
                 Err(error) => Self::broken(format!("file {}", path.display()), error),
+            },
+            SourceSpec::Demo(name, bytes) => Self::File {
+                file: Box::new(*bytes),
+                label: format!("demo {name}"),
+                done: false,
             },
         }
     }
@@ -275,7 +306,7 @@ impl Input {
                     count => Ok(ReadResult::Bytes(count)),
                 }
             }
-            Self::Broken { .. } => Ok(ReadResult::Empty),
+            Self::Idle | Self::Broken { .. } => Ok(ReadResult::Empty),
         }
     }
 
@@ -288,7 +319,8 @@ impl Input {
             Self::Serial { path, .. } => {
                 format!("serial {} · 921600 8N1", path.display())
             }
-            Self::File { path, .. } => format!("file {}", path.display()),
+            Self::File { label, .. } => label.clone(),
+            Self::Idle => "no source".to_string(),
             Self::Broken { label, .. } => label.clone(),
         }
     }
@@ -297,7 +329,8 @@ impl Input {
         match self {
             Self::Udp { port, .. } => format!("udp 0.0.0.0:{port}"),
             Self::Serial { path, .. } => format!("serial {}", path.display()),
-            Self::File { path, .. } => format!("file {}", path.display()),
+            Self::File { label, .. } => label.clone(),
+            Self::Idle => "no source".to_string(),
             Self::Broken { label, .. } => label.clone(),
         }
     }
@@ -350,6 +383,7 @@ impl LogBuffer {
         let mut out = Self {
             lines: VecDeque::new(),
             partial: String::new(),
+            file: None,
         };
         out.push_line("waiting for source bytes".to_string());
         out
@@ -371,7 +405,56 @@ impl LogBuffer {
         }
     }
 
+    /// open the session log beside a recording and write its first line.
+    fn open(&mut self, record: &Path, source: &str) {
+        let path = record.with_extension("log");
+        // a recording that already ends in .log would be overwritten by its own log, so it gets none.
+        if path == record {
+            self.push_line(format!(
+                "no session log, since {} ends in .log",
+                record.display()
+            ));
+            return;
+        }
+        if let Some(parent) = path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let started = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default();
+        let first = format!(
+            "source {source}, recording {}, started at unix time {}.{:03} UTC\n",
+            record.display(),
+            started.as_secs(),
+            started.subsec_millis()
+        );
+        // create_new for the same reason the recorder uses it: a session never writes over an earlier one.
+        let opened = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .and_then(|mut file| file.write_all(first.as_bytes()).map(|()| file));
+        match opened {
+            Ok(file) => self.file = Some((file, Instant::now())),
+            Err(error) => self.push_line(format!("session log {} failed: {error}", path.display())),
+        }
+    }
+
+    /// one line into the session log alone, when there is one. a File is not buffered, so each line reaches the operating system as it is written and a crash keeps every line before it.
+    fn write(&mut self, line: &str) {
+        let Some((file, started)) = self.file.as_mut() else {
+            return;
+        };
+        let stamped = format!("{:.3} {line}\n", started.elapsed().as_secs_f64());
+        if let Err(error) = file.write_all(stamped.as_bytes()) {
+            self.file = None;
+            self.lines
+                .push_back(format!("session log write failed: {error}"));
+        }
+    }
+
     fn push_line(&mut self, line: String) {
+        self.write(&line);
         self.lines.push_back(line);
         while self.lines.len() > MAX_LOG_LINES {
             self.lines.pop_front();
@@ -399,8 +482,12 @@ impl LogBuffer {
 impl App {
     fn with_device(options: &Options, device: Device) -> Self {
         let now = Instant::now();
-        let source = Input::open(&options.source);
+        let source = Input::open(options.source.as_ref());
         let mut logs = LogBuffer::new();
+        // a session that records keeps a log beside the recording, opened before anything can fail so that the failure is in it.
+        if let Some(record) = options.record.as_deref() {
+            logs.open(record, &source.concise_label());
+        }
         if let Some(error) = source.error() {
             logs.push_line(format!("source open failed: {error}"));
         }
@@ -410,7 +497,8 @@ impl App {
             None => "replay only".to_string(),
         };
 
-        let (audit, audit_error) = load_audit(options);
+        let (audit, audit_error) =
+            load_audit(options, &std::env::current_dir().unwrap_or_default());
 
         Self {
             source,
@@ -444,6 +532,8 @@ impl App {
             selected_object: 0,
             audit_provenance: false,
             audit_what_if: false,
+            from_home: false,
+            back_home: false,
             selected_region: 0,
             semantic_effects: Vec::new(),
             region_areas: BTreeMap::new(),
@@ -563,6 +653,11 @@ impl App {
     }
 
     fn finish_recording(&mut self) -> io::Result<()> {
+        // into the log file alone, so that a screen drawn after a replay does not show it.
+        self.logs.write(&format!(
+            "session ended after {} bytes and {} frames",
+            self.total_bytes, self.telemetry.stats.accepted_frames
+        ));
         if let Some(recorder) = self.recorder.as_mut() {
             recorder.flush()?;
         }
@@ -710,6 +805,57 @@ impl App {
         }
     }
 
+    /// one key press in a session.
+    fn key(&mut self, key: KeyEvent) {
+        match key.code {
+            KeyCode::Char('q') => self.should_quit = true,
+            // esc in a session the home screen opened goes back to it, and in a session a source flag opened it quits as it always did.
+            KeyCode::Esc => {
+                self.should_quit = true;
+                self.back_home = self.from_home;
+            }
+            KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                self.should_quit = true
+            }
+            KeyCode::Char('m') => {
+                self.view = match self.view {
+                    View::Telemetry => View::Memory,
+                    View::Memory => View::Audit,
+                    View::Audit => View::Telemetry,
+                }
+            }
+            KeyCode::Tab if self.view == View::Memory => {
+                self.metric = self.metric.next();
+            }
+            // Tab cycles what the view is showing, which in the memory view is the metric and here is the lower pane.
+            KeyCode::Tab if self.view == View::Audit => {
+                self.audit_what_if = !self.audit_what_if;
+            }
+            KeyCode::Char('p') if self.view == View::Audit => {
+                self.audit_provenance = !self.audit_provenance;
+            }
+            KeyCode::Up if self.view == View::Audit => {
+                self.select_object(-1);
+            }
+            KeyCode::Down if self.view == View::Audit => {
+                self.select_object(1);
+            }
+            KeyCode::Up if self.view == View::Memory => {
+                let count = self.device.device.memory_regions.len();
+                if count > 0 {
+                    self.selected_region = (self.selected_region + count - 1) % count;
+                }
+            }
+            KeyCode::Down if self.view == View::Memory => {
+                let count = self.device.device.memory_regions.len();
+                if count > 0 {
+                    self.selected_region = (self.selected_region + 1) % count;
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// move the cursor over the object list, wrapping the way the memory view's region cursor does.
     fn select_object(&mut self, step: isize) {
         let count = self
@@ -759,22 +905,48 @@ impl Health {
 
 /// build the audit screen's model, or the reason there is none.
 ///
-/// it needs three files the telemetry stream does not carry: the ELF for the objects, the platform profile as TOML because laxity-core parses its own, and the characterisation for what a region costs. a missing one is reported on the screen rather than refused at startup, since the viewer's job is the telemetry and the audit is a second screen.
-fn load_audit(options: &Options) -> (Option<AuditModel>, Option<String>) {
-    let (Some(elf), Some(characterisation)) =
-        (options.elf.as_deref(), options.characterisation.as_deref())
-    else {
-        return (None, None);
+/// it needs three files the telemetry stream does not carry: the objects, the platform profile as TOML because laxity-core parses its own, and the characterisation for what a region costs. with neither --elf nor --characterisation they are what laxity audit finds from the laxity.toml at or above `here`, and with both they are the flags. a missing one is reported on the screen rather than refused at startup, since the viewer's job is the telemetry and the audit is a second screen.
+fn load_audit(options: &Options, here: &Path) -> (Option<AuditModel>, Option<String>) {
+    let load = |path: &std::path::Path| {
+        std::fs::read_to_string(path)
+            .map_err(|error| format!("cannot read {}: {error}", path.display()))
     };
+    let (elf, characterisation) =
+        match (options.elf.as_deref(), options.characterisation.as_deref()) {
+            // the same discovery and the same computation laxity audit runs, so a clone that cannot build the firmware audits the committed table here as it does there. the lines laxity audit prints about what it found are not printed, since they would land under the screen, and the header names the source instead.
+            (None, None) => {
+                let built = laxity_audit::discover(here).and_then(|found| {
+                    let inputs = found.inputs;
+                    let source = match inputs.table {
+                        true => laxity_audit::Objects::Table(&inputs.source),
+                        false => laxity_audit::Objects::Elf(&inputs.source),
+                    };
+                    let profile =
+                        laxity_core::profile::Profile::from_toml(&load(&inputs.profile)?)?;
+                    let characterisation =
+                        laxity_core::characterisation::Characterisation::from_toml(&load(
+                            &inputs.characterisation,
+                        )?)?;
+                    AuditModel::load(
+                        source,
+                        &profile,
+                        &characterisation,
+                        inputs.config.as_deref(),
+                    )
+                });
+                return match built {
+                    Ok(model) => (Some(model), None),
+                    Err(error) => (None, Some(error)),
+                };
+            }
+            (Some(elf), Some(characterisation)) => (elf, characterisation),
+            _ => return (None, None),
+        };
     let Some(profile_path) = options.profile.as_deref() else {
         return (
             None,
             Some("the audit needs --profile as well, because laxity-core reads the platform profile as TOML".to_string()),
         );
-    };
-    let load = |path: &std::path::Path| {
-        std::fs::read_to_string(path)
-            .map_err(|error| format!("cannot read {}: {error}", path.display()))
     };
     let built = load(profile_path)
         .and_then(|text| laxity_core::profile::Profile::from_toml(&text))
@@ -786,7 +958,12 @@ fn load_audit(options: &Options) -> (Option<AuditModel>, Option<String>) {
                         .app_config
                         .as_deref()
                         .map(|path| path.display().to_string());
-                    AuditModel::load(elf, &profile, &characterisation, app.as_deref())
+                    AuditModel::load(
+                        laxity_audit::Objects::Elf(elf),
+                        &profile,
+                        &characterisation,
+                        app.as_deref(),
+                    )
                 })
         });
     match built {
@@ -802,14 +979,34 @@ fn run(options: Options) -> Result<(), String> {
         None => profile::stm32u585()
             .map_err(|error| format!("invalid built-in STM32U585 profile: {error}"))?,
     };
+    if options.screen.is_some() {
+        print!("{}", screen(&options, device)?);
+        return Ok(());
+    }
     if options.headless {
         return run_headless(&options, device);
     }
-    ratatui::run(|terminal| run_tui(terminal, &options, device)).map_err(|error| error.to_string())
+    // parse_args leaves the source empty only for --screen, answered above, and for the home screen.
+    if options.source.is_none() {
+        return ratatui::run(|terminal| run_home(terminal, &options, device))
+            .map_err(|error| error.to_string());
+    }
+    ratatui::run(|terminal| run_tui(terminal, &options, device, None).map(|_| ()))
+        .map_err(|error| error.to_string())
 }
 
-fn run_tui(terminal: &mut DefaultTerminal, options: &Options, device: Device) -> io::Result<()> {
+/// one session, which returns whether esc asked to go back to the home screen that opened it, given as the view to start on.
+fn run_tui(
+    terminal: &mut DefaultTerminal,
+    options: &Options,
+    device: Device,
+    from_home: Option<View>,
+) -> io::Result<bool> {
     let mut app = App::with_device(options, device);
+    if let Some(view) = from_home {
+        app.view = view;
+        app.from_home = true;
+    }
     let started = Instant::now();
     let mut last_draw = Instant::now();
 
@@ -833,58 +1030,105 @@ fn run_tui(terminal: &mut DefaultTerminal, options: &Options, device: Device) ->
         if event::poll(Duration::from_millis(33))? {
             if let Event::Key(key) = event::read()? {
                 if key.kind == KeyEventKind::Press {
-                    match key.code {
-                        KeyCode::Char('q') | KeyCode::Esc => app.should_quit = true,
-                        KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                            app.should_quit = true
-                        }
-                        KeyCode::Char('m') => {
-                            app.view = match app.view {
-                                View::Telemetry => View::Memory,
-                                View::Memory => View::Audit,
-                                View::Audit => View::Telemetry,
-                            }
-                        }
-                        KeyCode::Tab if app.view == View::Memory => {
-                            app.metric = app.metric.next();
-                        }
-                        // Tab cycles what the view is showing, which in the memory view is the metric and here is the lower pane.
-                        KeyCode::Tab if app.view == View::Audit => {
-                            app.audit_what_if = !app.audit_what_if;
-                        }
-                        KeyCode::Char('p') if app.view == View::Audit => {
-                            app.audit_provenance = !app.audit_provenance;
-                        }
-                        KeyCode::Up if app.view == View::Audit => {
-                            app.select_object(-1);
-                        }
-                        KeyCode::Down if app.view == View::Audit => {
-                            app.select_object(1);
-                        }
-                        KeyCode::Up if app.view == View::Memory => {
-                            let count = app.device.device.memory_regions.len();
-                            if count > 0 {
-                                app.selected_region = (app.selected_region + count - 1) % count;
-                            }
-                        }
-                        KeyCode::Down if app.view == View::Memory => {
-                            let count = app.device.device.memory_regions.len();
-                            if count > 0 {
-                                app.selected_region = (app.selected_region + 1) % count;
-                            }
-                        }
-                        _ => {}
-                    }
+                    app.key(key);
                 }
             }
         }
     }
 
-    app.finish_recording()
+    app.finish_recording()?;
+    Ok(app.back_home)
+}
+
+/// the home screen and the sessions it opens, until q, ctrl-c or the Quit entry.
+fn run_home(terminal: &mut DefaultTerminal, options: &Options, device: Device) -> io::Result<()> {
+    let mut home = Home::new(std::env::current_dir().unwrap_or_default(), Level::Entries);
+    loop {
+        terminal.draw(|frame| home.draw(frame))?;
+        if !event::poll(Duration::from_millis(33))? {
+            continue;
+        }
+        let Event::Key(key) = event::read()? else {
+            continue;
+        };
+        if key.kind != KeyEventKind::Press {
+            continue;
+        }
+        if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
+            return Ok(());
+        }
+        match home.key(key.code) {
+            None => {}
+            Some(Choice::Quit) => return Ok(()),
+            Some(Choice::Session { source, view }) => {
+                let session = home::session(options, source);
+                if !run_tui(terminal, &session, device.clone(), Some(view))? {
+                    return Ok(());
+                }
+            }
+        }
+    }
+}
+
+/// one frame of one view, drawn by the code the terminal runs into a buffer of the given size and returned as one line per row with trailing spaces trimmed.
+fn render((width, height): (u16, u16), draw: impl FnOnce(&mut Frame)) -> String {
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height))
+        .expect("a test backend cannot fail to open");
+    let frame = terminal
+        .draw(draw)
+        .expect("a test backend cannot fail to draw");
+    frame
+        .buffer
+        .content()
+        .chunks(usize::from(width))
+        .map(|row| {
+            let line: String = row.iter().map(|cell| cell.symbol()).collect();
+            format!("{}\n", line.trim_end())
+        })
+        .collect()
+}
+
+/// one frame of the screen --screen names, as text, after reading a capture or a demo to its end.
+fn screen(options: &Options, device: Device) -> Result<String, String> {
+    let view = match options.screen {
+        Some(Screen::View(view)) => view,
+        // the home screen and its help read no source and no audit, so neither is opened for them.
+        Some(Screen::Home | Screen::Help) | None => {
+            let level = match options.screen {
+                Some(Screen::Help) => Level::Help,
+                _ => Level::Entries,
+            };
+            let home = Home::new(std::env::current_dir().unwrap_or_default(), level);
+            return Ok(render(options.size, |frame| home.draw(frame)));
+        }
+    };
+    let mut app = App::with_device(options, device);
+    if let Some(error) = app.source.error() {
+        return Err(format!("source open failed: {error}"));
+    }
+    while options.source.is_some() && !app.source_finished {
+        app.poll_source();
+        if let Some(error) = app.source.error() {
+            return Err(format!("source read failed: {error}"));
+        }
+    }
+    app.finish_recording().map_err(|error| error.to_string())?;
+    // the time of the last record stands in for the wall clock, so the ages on the status line read the same on every run. no effect is prepared, so no fade is drawn into the frame.
+    let now = app
+        .last_frame
+        .or(app.last_byte)
+        .unwrap_or_else(Instant::now);
+    app.view = view;
+    Ok(render(options.size, |frame| {
+        app.draw(frame, Duration::ZERO, now)
+    }))
 }
 
 fn run_headless(options: &Options, device: Device) -> Result<(), String> {
-    let live = !matches!(options.source, SourceSpec::File(_));
+    let live = matches!(
+        options.source,
+        Some(SourceSpec::Udp(_) | SourceSpec::Serial(_))
+    );
     if live && options.duration.is_none() {
         return Err("live --headless requires --duration".to_string());
     }
@@ -976,7 +1220,7 @@ mod tests {
 
     pub(crate) fn test_options(source: SourceSpec, record: Option<PathBuf>) -> Options {
         Options {
-            source,
+            source: Some(source),
             record,
             profile: None,
             elf: None,
@@ -984,6 +1228,8 @@ mod tests {
             app_config: None,
             headless: false,
             duration: None,
+            screen: None,
+            size: SCREEN_SIZE,
         }
     }
 
@@ -1061,7 +1307,7 @@ mod tests {
 
     pub(crate) fn audit_model_fixture() -> audit::AuditModel {
         audit::AuditModel {
-            elf: "build/target/laxity-u585.elf".to_string(),
+            source: "ELF build/target/laxity-u585.elf".to_string(),
             window_cycles: 320_320,
             objects: vec![
                 audit::Object {
@@ -1158,6 +1404,181 @@ mod tests {
         ));
         app.display_revision = app.device.topology_revision;
         app
+    }
+
+    /// a laxity.toml copied into a directory of its own, naming the committed table, profile and characterisation by absolute path, with the ELF it declares not a file there, which is the state of a clone that cannot build the firmware.
+    fn clone_without_firmware(slug: &str) -> PathBuf {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .canonicalize()
+            .unwrap();
+        let declared = std::fs::read_to_string(root.join("laxity.toml")).unwrap();
+        let table = "object_table = \"profiles/stm32u585.objects.toml\"";
+        assert_eq!(declared.matches(table).count(), 1);
+        let dir = temp_path(slug);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("laxity.toml"),
+            declared.replacen(
+                table,
+                &format!(
+                    "object_table = \"{0}/profiles/stm32u585.objects.toml\"\nprofile = \"{0}/profiles/stm32u585.toml\"\ncharacterisation = \"{0}/profiles/stm32u585.characterisation.toml\"",
+                    root.display()
+                ),
+                1,
+            ),
+        )
+        .unwrap();
+        dir
+    }
+
+    #[test]
+    fn with_no_audit_flags_the_audit_is_discovered_from_the_object_table() {
+        let dir = clone_without_firmware("audit-discovered");
+        let (model, error) = load_audit(&test_options(SourceSpec::Udp(0), None), &dir);
+        std::fs::remove_dir_all(&dir).unwrap();
+        let model = model.unwrap_or_else(|| panic!("no audit model: {error:?}"));
+        assert!(
+            model.source.starts_with("object table "),
+            "{}",
+            model.source
+        );
+        for name in ["arena", "stack"] {
+            let object = model
+                .objects
+                .iter()
+                .find(|object| object.name == name)
+                .unwrap_or_else(|| panic!("no {name}"));
+            assert_eq!(object.regions, "chosen at run time");
+        }
+    }
+
+    #[test]
+    fn explicit_audit_flags_keep_their_meaning_and_win_over_discovery() {
+        let mut options = test_options(SourceSpec::Udp(0), None);
+        options.elf = Some(PathBuf::from("no-such-firmware.elf"));
+        options.characterisation = Some(PathBuf::from("no-such-characterisation.toml"));
+        // the crate directory sits under the repository's laxity.toml, so discovery would succeed here if it ran.
+        let (model, error) = load_audit(&options, Path::new(env!("CARGO_MANIFEST_DIR")));
+        assert!(model.is_none());
+        assert_eq!(
+            error.as_deref(),
+            Some("the audit needs --profile as well, because laxity-core reads the platform profile as TOML")
+        );
+    }
+
+    #[test]
+    fn outside_any_tree_with_a_laxity_toml_the_audit_error_names_what_was_looked_for() {
+        let dir = temp_path("audit-nowhere");
+        std::fs::create_dir_all(&dir).unwrap();
+        let (model, error) = load_audit(&test_options(SourceSpec::Udp(0), None), &dir);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(model.is_none());
+        let error = error.unwrap_or_default();
+        assert!(error.contains("no laxity.toml at or above"), "{error}");
+        assert!(error.contains(&dir.display().to_string()), "{error}");
+    }
+
+    #[test]
+    fn esc_goes_back_to_the_home_screen_that_opened_a_session_and_quits_any_other() {
+        let esc = KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE);
+        let options = test_options(SourceSpec::File(PathBuf::from("/missing")), None);
+        let mut flagged = test_app(&options);
+        flagged.key(esc);
+        assert!(flagged.should_quit && !flagged.back_home);
+        let mut opened = test_app(&options);
+        opened.from_home = true;
+        opened.key(esc);
+        assert!(opened.should_quit && opened.back_home);
+        // q quits the viewer from either, rather than going back.
+        let mut quit = test_app(&options);
+        quit.from_home = true;
+        quit.key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE));
+        assert!(quit.should_quit && !quit.back_home);
+    }
+
+    #[test]
+    fn two_renderings_of_the_same_input_are_identical() {
+        let (name, bytes) = DEMOS[1];
+        let mut options = test_options(SourceSpec::Demo(name, bytes), None);
+        for view in [View::Telemetry, View::Memory] {
+            options.screen = Some(Screen::View(view));
+            let first = screen(&options, profile::stm32u585().unwrap()).unwrap();
+            let second = screen(&options, profile::stm32u585().unwrap()).unwrap();
+            assert_eq!(first, second, "{view:?}");
+        }
+    }
+
+    /// home and help, telemetry and memory after the same-region-contention demo, and the audit from the committed object table, so that no golden depends on whether a firmware build sits in the tree.
+    #[test]
+    fn every_screen_matches_its_golden() {
+        let (name, bytes) = DEMOS[1];
+        let mut options = test_options(SourceSpec::Demo(name, bytes), None);
+        let mut screens = Vec::new();
+        for (name, which) in [
+            ("home", Screen::Home),
+            ("help", Screen::Help),
+            ("telemetry", Screen::View(View::Telemetry)),
+            ("memory", Screen::View(View::Memory)),
+        ] {
+            options.screen = Some(which);
+            screens.push((
+                name,
+                screen(&options, profile::stm32u585().unwrap()).unwrap(),
+            ));
+        }
+        // cargo runs a crate's unit tests from the crate's directory, and the relative path is what the audit screen's header then shows.
+        let root = Path::new("../..");
+        let read = |path: &str| fs::read_to_string(root.join(path)).unwrap();
+        let profile =
+            laxity_core::profile::Profile::from_toml(&read("profiles/stm32u585.toml")).unwrap();
+        let characterisation = laxity_core::characterisation::Characterisation::from_toml(&read(
+            "profiles/stm32u585.characterisation.toml",
+        ))
+        .unwrap();
+        let mut app = test_app(&options);
+        app.audit = Some(
+            AuditModel::load(
+                laxity_audit::Objects::Table(&root.join("profiles/stm32u585.objects.toml")),
+                &profile,
+                &characterisation,
+                root.join("laxity.toml").to_str(),
+            )
+            .unwrap(),
+        );
+        app.audit_error = None;
+        app.view = View::Audit;
+        screens.push((
+            "audit",
+            render(SCREEN_SIZE, |frame| {
+                app.draw(frame, Duration::ZERO, Instant::now())
+            }),
+        ));
+
+        let update = env::var("LAXITY_UPDATE_SCREENS").as_deref() == Ok("1");
+        for (name, text) in screens {
+            let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/screens")
+                .join(format!("{name}.txt"));
+            if update {
+                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                fs::write(&path, &text).unwrap();
+                continue;
+            }
+            let golden = fs::read_to_string(&path)
+                .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+            assert_eq!(
+                text,
+                golden,
+                "the {name} screen differs from {}",
+                path.display()
+            );
+        }
+        // an update fails on purpose, so that a golden is only ever accepted by a second run that compares it.
+        assert!(
+            !update,
+            "wrote the screen goldens; run again without LAXITY_UPDATE_SCREENS=1 to compare them"
+        );
     }
 
     #[test]
@@ -1392,7 +1813,7 @@ mod tests {
     #[test]
     fn live_headless_mode_requires_a_duration() {
         let options = Options {
-            source: SourceSpec::Udp(50505),
+            source: Some(SourceSpec::Udp(50505)),
             record: None,
             profile: None,
             elf: None,
@@ -1400,6 +1821,8 @@ mod tests {
             app_config: None,
             headless: true,
             duration: None,
+            screen: None,
+            size: SCREEN_SIZE,
         };
 
         assert_eq!(

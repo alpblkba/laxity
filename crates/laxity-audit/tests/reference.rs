@@ -4,8 +4,9 @@
 //!
 //! both configurations are carried here as complete text and neither is read from the laxity.toml at this repository's root. these tests assert what each state of symbol_kind produces, so a state read out of a file that anybody may edit is a test that changes its own subject. that the shipped file still parses is checked where it belongs, in the schema's own tests in crates/laxity-core/src/application.rs.
 
-use laxity_audit::render::{self as report, report, report_from};
-use laxity_audit::{audit_from, DeclaredWorkload, Objects};
+use laxity_audit::render::{self as report, prepare, report, report_from, text, verdict, Prepared};
+use laxity_audit::report::Paths;
+use laxity_audit::{audit_from, DeclaredWorkload, DriftKind, Objects};
 use laxity_core::characterisation::Characterisation;
 use laxity_core::profile::Profile;
 use laxity_elf::table::{write_table, ObjectTable};
@@ -262,7 +263,7 @@ fn a_symbol_declared_a_reservation_is_the_container_and_not_the_object() {
     assert!(text.contains("placed at run time, so not in the total"));
     assert!(text.contains("the declaration says the object is 2944 B"));
     assert!(
-        text.contains("arena x gpdma1.data, measured, this platform, and not in the total above")
+        text.contains("arena x gpdma1.data, measured, descriptor-free-2026-09-26, image 653627b4, and not in the total above")
     );
     let cost = text.split("\ncost\n").nth(1).unwrap();
     assert!(
@@ -1052,7 +1053,7 @@ fn a_runtime_placed_coefficient_prints_its_own_basis() {
         "{text}"
     );
     assert!(text
-        .contains("    stack x gpdma1.data, measured, this platform, and not in the total above"));
+        .contains("    stack x gpdma1.data, measured, descriptor-free-2026-09-26, image 653627b4, and not in the total above"));
     assert!(!text.contains("emw3080.spi dma, measured"));
 }
 
@@ -1095,7 +1096,7 @@ fn a_row_priced_from_another_image_names_both_images() {
     };
     assert!(
         text.contains(
-            "    measured, this platform, image 653627b4, this binary not known to be it"
+            "    measured, descriptor-free-2026-09-26, image 653627b4, this binary not known to be it"
         ),
         "{text}"
     );
@@ -1115,5 +1116,402 @@ fn an_object_another_workload_declares_has_its_own_heading() {
     assert!(
         !text.contains("coefficients this binary carries no object for"),
         "{text}"
+    );
+}
+
+/// the reference audit, read from the committed object table so that it does not depend on whether a firmware build sits in the tree.
+fn reference_text() -> String {
+    text(&Reference::new().prepare(&[], None).unwrap(), false)
+}
+
+/// the reference inputs, read from the committed files so that the result does not depend on whether a firmware build exists.
+struct Reference {
+    profile_path: PathBuf,
+    characterisation_path: PathBuf,
+    profile: Profile,
+    characterisation: Characterisation,
+    table: PathBuf,
+    config: String,
+}
+
+impl Reference {
+    fn new() -> Reference {
+        let root = root();
+        let profile_path = root.join("profiles/stm32u585.toml");
+        let characterisation_path = root.join("profiles/stm32u585.characterisation.toml");
+        Reference {
+            profile: Profile::from_toml(&read(&profile_path)).unwrap(),
+            characterisation: Characterisation::from_toml(&read(&characterisation_path)).unwrap(),
+            profile_path,
+            characterisation_path,
+            table: root.join("profiles/stm32u585.objects.toml"),
+            config: root.join("laxity.toml").to_str().unwrap().to_string(),
+        }
+    }
+
+    fn prepare<'a>(
+        &'a self,
+        place: &[(&str, &str)],
+        against: Option<&'a Path>,
+    ) -> Result<Prepared<'a>, String> {
+        self.prepare_from(&self.table, &self.config, place, against)
+    }
+
+    fn prepare_from<'a>(
+        &'a self,
+        table: &'a Path,
+        config: &'a str,
+        place: &[(&str, &str)],
+        against: Option<&'a Path>,
+    ) -> Result<Prepared<'a>, String> {
+        let place: Vec<(String, String)> = place
+            .iter()
+            .map(|(object, region)| (object.to_string(), region.to_string()))
+            .collect();
+        prepare(
+            Objects::Table(table),
+            &self.profile,
+            &self.characterisation,
+            Some(config),
+            None,
+            &place,
+            against.map(Objects::Table),
+        )
+    }
+
+    fn toml(&self, prepared: &Prepared) -> String {
+        let paths = Paths {
+            profile: &self.profile_path,
+            characterisation: &self.characterisation_path,
+        };
+        laxity_audit::report::render(prepared, &paths).unwrap()
+    }
+}
+
+/// a copy of a committed file with one edit, written where the test can point the audit at it.
+fn edited_copy(slug: &str, path: &Path, from: &str, to: &str) -> PathBuf {
+    let text = read(path);
+    assert_eq!(
+        text.matches(from).count(),
+        1,
+        "{from:?} in {}",
+        path.display()
+    );
+    write_temp(slug, &text.replacen(from, to, 1))
+}
+
+/// a coefficient belongs to the image it was measured on and not to the part, so every basis names its campaign and that campaign's image instead of the platform.
+#[test]
+fn every_basis_names_its_campaign_and_image_rather_than_the_platform() {
+    let text = reference_text();
+    let arena = text.split("\n  arena\n").nth(1).unwrap();
+    let row = arena
+        .lines()
+        .find(|line| line.trim_start().starts_with("sram3 "))
+        .unwrap();
+    assert!(
+        row.contains("measured, closing-2026-09-19, image e64f6083"),
+        "{row}"
+    );
+    let platform: Vec<&str> = text
+        .lines()
+        .filter(|line| line.contains("this platform"))
+        .collect();
+    assert!(platform.is_empty(), "{platform:#?}");
+}
+
+/// the TOML form is a second rendering of one audit, so the reference renders to a document a person read line by line against the text form before it was committed.
+#[test]
+fn the_toml_form_of_the_reference_audit_is_the_fixture() {
+    let reference = Reference::new();
+    let toml = reference.toml(&reference.prepare(&[], None).unwrap());
+    let fixture = read(&root().join("crates/laxity-audit/tests/fixtures/reference-audit.toml"));
+    assert_eq!(toml, fixture);
+}
+
+/// every number in a text, read the way a person reads it, so "+3741 cyc" is 3741 and "6.3%" is 6.3.
+fn numbers_in(text: &str) -> Vec<f64> {
+    text.split(|c: char| !(c.is_ascii_digit() || c == '.'))
+        .filter_map(|token| token.trim_matches('.').parse().ok())
+        .collect()
+}
+
+/// no number may exist only in the TOML form, since a reader of the text would then have no way to see it. report_version is left out because it numbers the format and not the audit.
+#[test]
+fn every_number_in_the_toml_form_appears_in_the_text_form() {
+    fn walk(key: &str, value: &toml::Value, out: &mut Vec<(String, f64)>) {
+        match value {
+            toml::Value::Integer(n) => out.push((key.to_string(), *n as f64)),
+            toml::Value::Float(n) => out.push((key.to_string(), *n)),
+            toml::Value::Array(items) => items.iter().for_each(|item| walk(key, item, out)),
+            toml::Value::Table(table) => table.iter().for_each(|(key, item)| walk(key, item, out)),
+            _ => {}
+        }
+    }
+    let reference = Reference::new();
+    let prepared = reference.prepare(&[], None).unwrap();
+    let document: toml::Value = toml::from_str(&reference.toml(&prepared)).unwrap();
+    let mut numbers = Vec::new();
+    walk("", &document, &mut numbers);
+    numbers.retain(|(key, _)| key != "report_version");
+    assert!(numbers.len() > 10, "{numbers:?}");
+    let shown = numbers_in(&text(&prepared, false));
+    let missing: Vec<_> = numbers
+        .iter()
+        .filter(|(_, value)| !shown.contains(value))
+        .collect();
+    assert!(missing.is_empty(), "{missing:?}");
+}
+
+/// --place makes a candidate row part of the priced placement, in the text form's what if section and in the TOML form's total.
+#[test]
+fn placing_the_arena_in_sram3_puts_its_row_into_the_total() {
+    let reference = Reference::new();
+    let prepared = reference.prepare(&[("arena", "sram3")], None).unwrap();
+    let text = text(&prepared, false);
+    let what_if = text
+        .split("\nwhat if\n")
+        .nth(1)
+        .expect("no what if section");
+    assert!(flat(what_if).contains("arena sram3 +3741 cyc"), "{what_if}");
+    assert!(
+        flat(what_if).contains("total +3741 cyc, from 1 priced term"),
+        "{what_if}"
+    );
+    let toml = reference.toml(&prepared);
+    let document: toml::Value = toml::from_str(&toml).unwrap();
+    let chosen: Vec<_> = document["candidate"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row.get("chosen").is_some())
+        .map(|row| {
+            (
+                row["object"].as_str().unwrap(),
+                row["region"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(chosen, [("arena", "sram3")]);
+    let total = &document["total"];
+    assert_eq!(total["state"].as_str(), Some("priced"));
+    assert_eq!(total["cycles_low"].as_integer(), Some(3741));
+    assert_eq!(total["cycles_high"].as_integer(), Some(3741));
+}
+
+#[test]
+fn an_unknown_object_an_unknown_region_and_a_repeated_object_are_refused() {
+    let reference = Reference::new();
+    for (place, said) in [
+        (
+            vec![("heap", "sram1")],
+            "heap is not an object this workload places at run time",
+        ),
+        (
+            vec![("arena", "sram9")],
+            "the profile declares no region sram9",
+        ),
+        (
+            vec![("arena", "sram1"), ("arena", "sram3")],
+            "--place names arena twice",
+        ),
+    ] {
+        match reference.prepare(&place, None) {
+            Ok(_) => panic!("{place:?} was accepted"),
+            Err(error) => assert!(error.contains(said), "{place:?}: {error}"),
+        }
+    }
+}
+
+/// a region the object does not declare is priced all the same, and marked, since the point of asking is to see what declaring it would buy.
+#[test]
+fn a_region_outside_the_declared_candidates_is_priced_and_marked() {
+    let reference = Reference::new();
+    let prepared = reference.prepare(&[("stack", "sram4")], None).unwrap();
+    let text = text(&prepared, false);
+    let what_if = text
+        .split("\nwhat if\n")
+        .nth(1)
+        .expect("no what if section");
+    assert!(
+        flat(what_if).contains("stack sram4 * no requester in this region"),
+        "{what_if}"
+    );
+    assert!(
+        what_if.contains("* the object does not declare that region"),
+        "{what_if}"
+    );
+    assert!(
+        flat(what_if).contains("total +0 cyc, from 0 priced terms"),
+        "{what_if}"
+    );
+}
+
+/// the table with one object moved, which is what --against exists to notice.
+#[test]
+fn an_object_whose_address_moved_reports_address_drift() {
+    let reference = Reference::new();
+    let moved = edited_copy(
+        "moved",
+        &reference.table,
+        "addr = 0x20002000",
+        "addr = 0x20003000",
+    );
+    let prepared = reference.prepare(&[], Some(&moved)).unwrap();
+    let drift = &prepared.drift.as_ref().unwrap().1;
+    assert_eq!(drift.len(), 1, "{drift:?}");
+    assert_eq!(
+        (drift[0].object.as_str(), drift[0].kind),
+        ("arena", DriftKind::Address)
+    );
+    assert_eq!(
+        (drift[0].here.as_str(), drift[0].there.as_str()),
+        ("0x20002000", "0x20003000")
+    );
+    let text = text(&prepared, false);
+    assert!(
+        text.contains("  arena          address       0x20002000 here, 0x20003000 there"),
+        "{text}"
+    );
+    let toml = reference.toml(&prepared);
+    assert!(toml.contains("[[drift]]\nobject = \"arena\"\nkind = \"address\"\nhere = \"0x20002000\"\nthere = \"0x20003000\"\n"), "{toml}");
+}
+
+#[test]
+fn an_identical_table_reports_no_drift() {
+    let reference = Reference::new();
+    let prepared = reference.prepare(&[], Some(&reference.table)).unwrap();
+    assert!(text(&prepared, false).contains("\n  no drift\n"));
+    assert!(!reference.toml(&prepared).contains("[[drift]]"));
+}
+
+#[test]
+fn an_object_missing_from_one_side_reports_which_side() {
+    let reference = Reference::new();
+    let table = read(&reference.table);
+    let start = table
+        .find("[[object]]\nname = \"tx_byte_pool_buffer\"")
+        .expect("no stack block");
+    let end = table[start + 1..]
+        .find("[[object]]")
+        .map_or(table.len(), |at| start + 1 + at);
+    let without = write_temp(
+        "without-stack",
+        &format!("{}{}", &table[..start], &table[end..]),
+    );
+    let there = reference.prepare(&[], Some(&without)).unwrap();
+    let kinds: Vec<_> = there
+        .drift
+        .as_ref()
+        .unwrap()
+        .1
+        .iter()
+        .map(|entry| (entry.object.clone(), entry.kind))
+        .collect();
+    assert_eq!(kinds, [("stack".to_string(), DriftKind::AbsentThere)]);
+    let here = reference
+        .prepare_from(&without, &reference.config, &[], Some(&reference.table))
+        .unwrap();
+    let kinds: Vec<_> = here
+        .drift
+        .as_ref()
+        .unwrap()
+        .1
+        .iter()
+        .map(|entry| (entry.object.clone(), entry.kind))
+        .collect();
+    assert_eq!(kinds, [("stack".to_string(), DriftKind::AbsentHere)]);
+}
+
+/// the product of the printed coefficient, rate and window, summed over the terms of one explanation line.
+fn product_of(line: &str) -> f64 {
+    let (left, _) = line.split_once(" = ").unwrap();
+    left.split(" + ")
+        .map(|term| {
+            let words: Vec<&str> = term.split_whitespace().collect();
+            let before = |unit: &str| -> f64 {
+                let at = words
+                    .iter()
+                    .position(|word| *word == unit)
+                    .unwrap_or_else(|| panic!("no {unit} in {term}"));
+                words[at - 1].parse().unwrap()
+            };
+            before("cyc/xact") * before("xact/s") * before("s")
+        })
+        .sum()
+}
+
+/// an explanation is only worth printing if a reader who multiplies it out gets the number on the row above.
+#[test]
+fn each_explanation_multiplies_out_to_the_cycles_on_its_row() {
+    let reference = Reference::new();
+    let text = text(&reference.prepare(&[], None).unwrap(), true);
+    let lines: Vec<&str> = text.lines().collect();
+    let mut checked = 0;
+    for (index, line) in lines
+        .iter()
+        .enumerate()
+        .filter(|(_, line)| line.contains(" cyc/xact ("))
+    {
+        let printed = line.rsplit_once(" = ").unwrap().1;
+        let cycles: f64 = printed.split_whitespace().next().unwrap().parse().unwrap();
+        assert!((product_of(line) - cycles).abs() <= 0.5, "{line}");
+        assert!(
+            lines[index - 1].contains(&format!("{cycles:+} cyc")),
+            "{} then {line}",
+            lines[index - 1]
+        );
+        checked += 1;
+    }
+    assert_eq!(checked, 2, "{text}");
+}
+
+#[test]
+fn a_placement_within_the_deadline_passes() {
+    let reference = Reference::new();
+    let (line, code) = verdict(&reference.prepare(&[("stack", "sram1")], None).unwrap()).unwrap();
+    assert_eq!(code, 0, "{line}");
+    assert!(line.starts_with("deadline within, 320320 cyc of window and +3741 cyc of priced cost against 5046524 cyc"), "{line}");
+    assert!(
+        line.contains("arena at sram3 (its most expensive declared candidate)"),
+        "{line}"
+    );
+}
+
+#[test]
+fn a_deadline_shorter_than_the_window_and_its_cost_fails() {
+    let reference = Reference::new();
+    let config = edited_copy(
+        "short-deadline",
+        Path::new(&reference.config),
+        "deadline_cycles = 5046524",
+        "deadline_cycles = 320321",
+    );
+    let prepared = reference
+        .prepare_from(
+            &reference.table,
+            config.to_str().unwrap(),
+            &[("stack", "sram1")],
+            None,
+        )
+        .unwrap();
+    let (line, code) = verdict(&prepared).unwrap();
+    assert_eq!(code, 3, "{line}");
+    assert!(line.starts_with("deadline exceeded"), "{line}");
+}
+
+/// without a --place the stack is priced at its most expensive declared candidate, SRAM3, whose EMW3080 term carries no number.
+#[test]
+fn the_reference_without_a_place_for_the_stack_has_no_upper_bound() {
+    let reference = Reference::new();
+    let (line, code) = verdict(&reference.prepare(&[], None).unwrap()).unwrap();
+    assert_eq!(code, 4, "{line}");
+    assert!(
+        line.starts_with("deadline no upper bound, because 1 overlap carries no number"),
+        "{line}"
+    );
+    assert!(
+        line.contains("stack at sram3 (its most expensive declared candidate)"),
+        "{line}"
     );
 }

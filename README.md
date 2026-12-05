@@ -87,6 +87,8 @@ The report distinguishes measured, declared, bounded, borrowed and averaged coef
 
 An ELF describes storage reserved at link time. It does not describe allocations inside the ThreadX byte pool or the arena at runtime, so the audit evaluates each declared candidate region rather than assuming one actual placement. It reports placement and estimated cost without relocating objects.
 
+To price one candidate as the placement, run `laxity audit --place stack=sram1`, which adds that row to the total. `--explain` prints the arithmetic under every priced row, from each coefficient and its source to the transaction rate and the window, and `--against` takes a second ELF or object table and lists each declared object whose regions, address or size differ. [tools/laxity-README.md](tools/laxity-README.md#audit) covers these flags, the TOML form and the deadline check.
+
 ## Watch and record a run
 
 Install the host command from the repository root and check the toolchain and attached board. The installer uses Cargo to build `laxity` into `~/.local/bin` and prints the PATH entry if needed. The command runs `audit`, `console`, `characterise` and `tui` itself and hands the board subcommands to `tools/laxity`, a Python script with no pip dependencies.
@@ -108,6 +110,8 @@ To replay a capture, replace `RUN` with the capture directory. Live and recorded
 ```sh
 laxity tui --file results/raw/RUN/telemetry.bin
 ```
+
+To read the same capture without the viewer, run `laxity summary results/raw/RUN`, which prints what `tools/telemetry_parse.py` prints for it and works in a build made without the viewer.
 
 <details>
 <summary>Memory placement on a live board</summary>

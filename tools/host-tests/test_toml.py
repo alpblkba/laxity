@@ -36,6 +36,14 @@ class TomlTests(unittest.TestCase):
                 self.assertEqual(laxity_toml.loads(text), tomllib.loads(text))
         print("TOML parity checked %d repository files" % len(paths))
 
+    def test_the_audit_fixture_reads_with_the_restricted_reader(self):
+        # laxity audit --format toml is read by scripts that may only have the restricted reader, so the committed rendering has to load with it and, where tomllib exists, to the same value.
+        text = (ROOT / "crates/laxity-audit/tests/fixtures/reference-audit.toml").read_text(encoding="utf-8")
+        loaded = laxity_toml.loads(text)
+        self.assertEqual(loaded["report_version"], 1)
+        if tomllib is not None:
+            self.assertEqual(loaded, tomllib.loads(text))
+
     def test_values_tables_and_comments_keep_their_meaning(self):
         text = ('title = "a # b, = [] {}" # comment\r\n'
                 'enabled = true\nempty = []\n'

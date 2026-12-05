@@ -390,7 +390,7 @@ pub fn run(args: &[String]) -> Result<Armed, String> {
         .zip(resets.iter().chain(rest.iter()))
         .any(|(was, now)| was.key != now.key);
 
-    let path = laxity_tui::find_serial_port()?;
+    let path = laxity_telemetry::find_serial_port()?;
     let mut port = serialport::new(path.to_string_lossy(), 921_600)
         .data_bits(serialport::DataBits::Eight)
         .parity(serialport::Parity::None)
@@ -443,7 +443,7 @@ pub fn run(args: &[String]) -> Result<Armed, String> {
 ///
 /// bench/sweeps/descriptor_free_run.sh waits for this before every capture and stops without it, since a board that has stopped classifying is a board whose cycles are still plausible. this matches on the same text the script greps for.
 pub fn await_golden(seconds: u64) -> Result<String, String> {
-    let path = laxity_tui::find_serial_port()?;
+    let path = laxity_telemetry::find_serial_port()?;
     let mut port = serialport::new(path.to_string_lossy(), 921_600)
         .data_bits(serialport::DataBits::Eight)
         .parity(serialport::Parity::None)

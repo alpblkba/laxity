@@ -4,14 +4,16 @@
 #![forbid(unsafe_code)]
 
 pub mod render;
+pub mod report;
 
 use laxity_core::application::{ApplicationDocument, SymbolKind};
-use laxity_core::characterisation::Characterisation;
+use laxity_core::characterisation::{Basis, Characterisation, Source};
 use laxity_core::cost::{cost, quiet_cost, Cost, QuietCost, Requester};
 use laxity_core::placement::{Address, Placement};
 use laxity_core::profile::Profile;
 use laxity_elf::AllocatedObject;
 use laxity_types::Region;
+use serde::Serialize;
 use std::path::Path;
 
 /// where a placement came from, which the audit is told rather than guesses from an extension.
@@ -33,6 +35,19 @@ impl<'a> Objects<'a> {
     }
 
     /// what a reader calls this source, for a message that would otherwise say ELF about a file that is not one.
+    /// the source a path names: an ELF when its first four bytes are the ELF magic, and an object table otherwise.
+    pub fn sniff(path: &'a Path) -> Result<Objects<'a>, String> {
+        let mut file = std::fs::File::open(path)
+            .map_err(|error| format!("could not read {}: {error}", path.display()))?;
+        let mut magic = [0u8; 4];
+        let elf = std::io::Read::read_exact(&mut file, &mut magic).is_ok() && &magic == b"\x7fELF";
+        Ok(if elf {
+            Objects::Elf(path)
+        } else {
+            Objects::Table(path)
+        })
+    }
+
     pub fn label(&self) -> &'static str {
         match self {
             Objects::Elf(_) => "ELF",
@@ -129,6 +144,8 @@ pub struct DeclaredWorkload {
     pub declared_window: Option<u64>,
     pub deadline_cycles: Option<u64>,
     pub unresolved: Vec<String>,
+    /// the conditions behind `unresolved` and `platform_mismatch`, one each.
+    pub diagnostics: Vec<Diagnostic>,
     /// said when the configuration's platform is not the profile's.
     ///
     /// this is not `Audit::mismatch`, which is deliberately only the binary against the profile and stays that narrow, and it is not `contradictions`, which is the declaration against the binary. it is a third pair, the declaration against the profile, and nothing compared them before. it lives here rather than on `Audit` because this is where both files are in hand and because it is a fact about the declaration, like the window and the deadline beside it.
@@ -153,6 +170,7 @@ impl DeclaredWorkload {
                 "no laxity.toml was given, so this report has no object and no requester to price"
                     .to_string(),
             ],
+            diagnostics: vec![Diagnostic::bare(Condition::NoConfig)],
         }
     }
 
@@ -178,6 +196,7 @@ impl DeclaredWorkload {
         let declared_window = table.and_then(|table| table.window_cycles);
         let deadline_cycles = table.and_then(|table| table.deadline_cycles);
         let mut unresolved = Vec::new();
+        let mut diagnostics = Vec::new();
 
         // a reading: an object belongs to the workload its own workload field names, so the audited workload is exactly the objects that name it. the file carries no other grouping.
         let objects: Vec<ObjectSpec> = document
@@ -211,6 +230,10 @@ impl DeclaredWorkload {
                         None => match source_region(source, profile, &object.symbol_names()) {
                             Ok(region) => Some(region),
                             Err(why) => {
+                                diagnostics.push(Diagnostic::on(
+                                    Condition::RequesterObjectHasNoRegion,
+                                    qualified,
+                                ));
                                 unresolved.push(format!(
                                     "requester {label} is declared against object {qualified}, which declares no region, and {why}, so it is left out"
                                 ));
@@ -219,6 +242,10 @@ impl DeclaredWorkload {
                         },
                     },
                     None => {
+                        diagnostics.push(Diagnostic::on(
+                            Condition::RequesterObjectNotDeclared,
+                            qualified,
+                        ));
                         unresolved.push(format!(
                             "requester {label} is declared against object {qualified}, which this config does not declare, so it is left out"
                         ));
@@ -226,6 +253,7 @@ impl DeclaredWorkload {
                     }
                 },
                 (None, None) => {
+                    diagnostics.push(Diagnostic::bare(Condition::RequesterHasNoRegionOrObject));
                     unresolved.push(format!(
                         "requester {label} declares neither a region nor an object, so it is left out"
                     ));
@@ -236,6 +264,7 @@ impl DeclaredWorkload {
                 continue;
             };
             let Some(region) = profile.region_named(&region_name) else {
+                diagnostics.push(Diagnostic::bare(Condition::RequesterRegionNotInProfile));
                 unresolved.push(format!(
                     "requester {label} is in region {region_name}, which this profile does not declare, so it is left out"
                 ));
@@ -257,7 +286,11 @@ impl DeclaredWorkload {
             )
         });
 
+        if platform_mismatch.is_some() {
+            diagnostics.push(Diagnostic::bare(Condition::PlatformNotProfile));
+        }
         Ok(DeclaredWorkload {
+            diagnostics,
             workload: Workload {
                 name: name.to_string(),
                 window_cycles: declared_window.unwrap_or(UNDECLARED_WINDOW),
@@ -289,6 +322,85 @@ pub fn image_against(measured: &str, audited: Option<&str>) -> String {
             short(image)
         ),
         None => format!("image {}, this binary not known to be it", short(measured)),
+    }
+}
+
+/// a basis with the campaign and the image its number came from in place of "this platform", since a coefficient belongs to the image it was measured on and not to the part. an entry with no campaign has no image to name, and an unmeasured one has no number to attribute.
+pub fn basis_from(basis: &Basis, source: Option<&Source>) -> String {
+    let Some(source) = source else {
+        return basis.label();
+    };
+    let image = &source.image_sha256[..8.min(source.image_sha256.len())];
+    let from = format!("{}, image {image}", source.campaign);
+    match basis {
+        Basis::Measured { .. } => format!("measured, {from}"),
+        Basis::Borrowed { from: lender, .. } => {
+            format!("borrowed from {lender}, {from}, order of magnitude only")
+        }
+        Basis::Bounded { maximum, .. } => format!("bounded at {maximum}, {from}, never isolated"),
+        Basis::Mean { cells, .. } => {
+            format!("a mean over {cells} configurations, {from}, not a measurement of one")
+        }
+        Basis::Unmeasured { .. } => basis.label(),
+    }
+}
+
+/// every condition the text form reports in prose, as a closed set, so that the TOML form names each one without carrying its sentence.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Condition {
+    NoConfig,
+    PlatformNotProfile,
+    RequesterObjectHasNoRegion,
+    RequesterObjectNotDeclared,
+    RequesterHasNoRegionOrObject,
+    RequesterRegionNotInProfile,
+    NoObjectInProfileRegions,
+    TableNotCheckedAgainstBinary,
+    SymbolNotFound,
+    SymbolsPartlyFound,
+    AliasesSummed,
+    ExtentSymbolNotFound,
+    CandidateRegionNotInProfile,
+    CandidateRegionOutsideExtent,
+    DeclaredSizeDiffers,
+    DeclaredAddressDiffers,
+    OutsideEveryRegion,
+    CoversSeveralRegions,
+    ContainerSmallerThanObject,
+    CarvedObjectHasNoSize,
+    DeclaredRegionNotInProfile,
+    CoefficientNamesNoObject,
+    CoefficientForAnotherWorkload,
+    WindowNotDeclared,
+    DeadlineNotDeclared,
+    RuntimeObjectHasNoSize,
+    QuietChargeNotScalable,
+    QuietChargeMissing,
+    CandidateDoesNotFit,
+    CandidateNotPriced,
+    MeasuredOnAnotherImage,
+    AuditedImageUnknown,
+}
+
+/// one condition, recorded where its sentence is written, with the object it names when it names one.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Diagnostic {
+    pub kind: Condition,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub object: Option<String>,
+}
+
+impl Diagnostic {
+    pub fn on(kind: Condition, object: &str) -> Diagnostic {
+        Diagnostic {
+            kind,
+            object: Some(object.to_string()),
+        }
+    }
+
+    pub fn bare(kind: Condition) -> Diagnostic {
+        Diagnostic { kind, object: None }
     }
 }
 
@@ -359,6 +471,8 @@ pub struct Audit {
     pub cost: Cost,
     /// the quiet charge, when the characterisation carries one for every region this victim occupies.
     pub quiet: Result<QuietCost, String>,
+    /// one entry per condition recorded in the lists above, in the order they were recorded.
+    pub diagnostics: Vec<Diagnostic>,
 }
 
 /// read the ELF, place the workload's objects and price them. the table source goes through audit_from.
@@ -392,6 +506,8 @@ pub fn audit_from(
     let mut join = Join::new(source, profile, &found);
     // a table is a transcription of a binary and not the binary, so a declaration written from the same stale source agrees with it without the firmware agreeing. the checks below that compare the two therefore say they did not run rather than reporting a clean result, which is the conservative answer of the three available and the one a reader cannot mistake for a pass.
     if !join.compares_binary && workload.objects.iter().any(needs_the_binary) {
+        join.diagnostics
+            .push(Diagnostic::bare(Condition::TableNotCheckedAgainstBinary));
         join.contradictions.push(format!(
             "the declared sizes, addresses and candidate regions could not be checked against the binary, because the objects came from the {} at {} and a table carries what somebody wrote down rather than what the linker did",
             source.label(),
@@ -401,11 +517,17 @@ pub fn audit_from(
     for spec in &workload.objects {
         join.object(spec);
     }
+    let mut diagnostics: Vec<Diagnostic> = mismatch
+        .iter()
+        .map(|_| Diagnostic::bare(Condition::NoObjectInProfileRegions))
+        .collect();
+    diagnostics.append(&mut join.diagnostics);
     let (applicable, unattached, other_workload) = attach_coefficients(
         characterisation,
         &join.placements,
         &mut join.runtime_placed,
         &workload.elsewhere,
+        &mut diagnostics,
     );
 
     let cost = cost(
@@ -442,6 +564,7 @@ pub fn audit_from(
         mismatch,
         cost,
         quiet,
+        diagnostics,
     })
 }
 
@@ -489,6 +612,7 @@ struct Join<'a> {
     partial_symbols: Vec<String>,
     size_from: Vec<ObjectSource>,
     contradictions: Vec<String>,
+    diagnostics: Vec<Diagnostic>,
 }
 
 impl<'a> Join<'a> {
@@ -504,7 +628,12 @@ impl<'a> Join<'a> {
             partial_symbols: Vec::new(),
             size_from: Vec::new(),
             contradictions: Vec::new(),
+            diagnostics: Vec::new(),
         }
+    }
+
+    fn diagnose(&mut self, kind: Condition, object: &str) {
+        self.diagnostics.push(Diagnostic::on(kind, object));
     }
 
     /// one declared object: resolve its symbols, check the declaration against them, then place it as the object itself or as something carved out of a container.
@@ -529,6 +658,7 @@ impl<'a> Join<'a> {
             .filter(|entry| spec.symbols.contains(&entry.object.name))
             .collect();
         if parts.is_empty() {
+            self.diagnose(Condition::SymbolNotFound, &spec.name);
             self.unplaced.push(format!(
                 "{}, no symbol of {:?} is in this {}",
                 spec.name,
@@ -555,6 +685,7 @@ impl<'a> Join<'a> {
                     .iter()
                     .map(|entry| entry.object.name.as_str())
                     .collect();
+                self.diagnose(Condition::SymbolsPartlyFound, &spec.name);
                 self.partial_symbols.push(format!(
                     "{}, declared as {:?}, resolved {:?}, and this {} carries no {:?}",
                     spec.name,
@@ -569,6 +700,7 @@ impl<'a> Join<'a> {
                     .iter()
                     .map(|entry| format!("{} is {} B", entry.object.name, entry.object.bytes))
                     .collect();
+                self.diagnose(Condition::AliasesSummed, &spec.name);
                 self.contradictions.push(format!(
                     "{} declares {:?} as two names for one object and this {} carries both, where {}, so the extent used below is their sum, {symbol_bytes} B, which is no symbol's size",
                     spec.name,
@@ -604,6 +736,7 @@ impl<'a> Join<'a> {
             )
         });
         if let Some((name, None)) = declared_extent {
+            self.diagnose(Condition::ExtentSymbolNotFound, &spec.name);
             self.contradictions.push(format!(
                 "{} declares extent_symbol {name}, which this {} does not carry, so the candidates below were tested against {symbol} instead",
                 spec.name,
@@ -623,6 +756,7 @@ impl<'a> Join<'a> {
             .regions(&profile.regions);
         for candidate in &spec.declared_candidates {
             let Some(region) = profile.region_named(candidate) else {
+                self.diagnose(Condition::CandidateRegionNotInProfile, &spec.name);
                 self.contradictions.push(format!(
                     "{} declares region {candidate} as a candidate and this profile does not declare it at all",
                     spec.name
@@ -637,6 +771,7 @@ impl<'a> Join<'a> {
                     .iter()
                     .map(|id| region_label(&profile.regions, *id))
                     .collect();
+                self.diagnose(Condition::CandidateRegionOutsideExtent, &spec.name);
                 self.contradictions.push(format!(
                     "{} declares region {candidate} as a candidate and the reservation {extent} it moves within covers only {}, so either that candidate is unreachable or {extent} is not the extent this object moves within",
                     spec.name,
@@ -656,12 +791,14 @@ impl<'a> Join<'a> {
         // the declaration says this symbol is the object, so the binary carries both numbers and the declared ones were accepted by the schema and compared with nothing. the ELF's number is what gets priced, which is why a stale declaration read as a clean audit, and both are named here without either being picked.
         if self.compares_binary {
             if let Some(declared) = spec.declared_bytes.filter(|bytes| *bytes != symbol_bytes) {
+                self.diagnose(Condition::DeclaredSizeDiffers, &spec.name);
                 self.contradictions.push(format!(
                     "{} is declared {declared} B and the symbol {symbol} this ELF carries is {symbol_bytes} B, and the ELF's size is what was priced",
                     spec.name
                 ));
             }
             if let Some(declared) = spec.declared_address.filter(|at| *at != addr) {
+                self.diagnose(Condition::DeclaredAddressDiffers, &spec.name);
                 self.contradictions.push(format!(
                     "{} is declared at 0x{declared:08x} and this ELF puts {symbol} at 0x{addr:08x}, and the ELF's address is what was priced",
                     spec.name
@@ -676,6 +813,7 @@ impl<'a> Join<'a> {
         );
         let regions = placed.regions(&profile.regions);
         if regions.is_empty() {
+            self.diagnose(Condition::OutsideEveryRegion, &spec.name);
             self.unplaced.push(format!(
                 "{}, at 0x{addr:08x}, is outside every declared region",
                 spec.name
@@ -688,6 +826,7 @@ impl<'a> Join<'a> {
                 .iter()
                 .map(|id| region_label(&profile.regions, *id))
                 .collect();
+            self.diagnose(Condition::CoversSeveralRegions, &spec.name);
             self.contradictions.push(format!(
                 "{} is declared as the object itself and its symbol {symbol} covers {}, so it is priced in every one of them",
                 spec.name,
@@ -715,6 +854,7 @@ impl<'a> Join<'a> {
         // the symbol is the container the object is carved out of, so the size is the declaration's and the symbol only says how much room there was.
         if let Some(bytes) = spec.declared_bytes {
             if symbol_bytes < bytes {
+                self.diagnose(Condition::ContainerSmallerThanObject, &spec.name);
                 self.contradictions.push(format!(
                     "{} is declared as {bytes} B carved out of {symbol}, which is {symbol_bytes} B, so the container is smaller than the object",
                     spec.name
@@ -722,6 +862,7 @@ impl<'a> Join<'a> {
             }
         }
         let Some(bytes) = spec.declared_bytes else {
+            self.diagnose(Condition::CarvedObjectHasNoSize, &spec.name);
             self.unplaced.push(format!(
                 "{}, declared as carved out of {symbol} and given no size, so its own size is in neither the declaration nor this {}",
                 spec.name,
@@ -744,6 +885,7 @@ impl<'a> Join<'a> {
             return;
         };
         let Some(region) = profile.region_named(region_name) else {
+            self.diagnose(Condition::DeclaredRegionNotInProfile, &spec.name);
             self.unplaced.push(format!(
                 "{}, declared in region {region_name}, which this profile does not declare",
                 spec.name
@@ -779,6 +921,7 @@ fn attach_coefficients(
     placements: &[Placement],
     runtime_placed: &mut [RuntimePlaced],
     elsewhere: &[String],
+    diagnostics: &mut Vec<Diagnostic>,
 ) -> (Characterisation, Vec<String>, Vec<String>) {
     let mut applicable = characterisation.clone();
     let placed_names: Vec<&str> = placements.iter().map(|p| p.object.name.as_str()).collect();
@@ -799,11 +942,24 @@ fn attach_coefficients(
                 .iter_mut()
                 .find(|object| object.name == coefficient.object)
             {
-                Some(object) => object
-                    .coefficients
-                    .push(format!("{label}, {}", coefficient.basis.label())),
-                None if elsewhere.contains(&coefficient.object) => other_workload.push(label),
-                None => unattached.push(label),
+                Some(object) => object.coefficients.push(format!(
+                    "{label}, {}",
+                    basis_from(&coefficient.basis, coefficient.source.as_ref())
+                )),
+                None if elsewhere.contains(&coefficient.object) => {
+                    diagnostics.push(Diagnostic::on(
+                        Condition::CoefficientForAnotherWorkload,
+                        &coefficient.object,
+                    ));
+                    other_workload.push(label)
+                }
+                None => {
+                    diagnostics.push(Diagnostic::on(
+                        Condition::CoefficientNamesNoObject,
+                        &coefficient.object,
+                    ));
+                    unattached.push(label)
+                }
             }
         }
         keep
@@ -907,7 +1063,7 @@ pub fn candidates(
                 .iter()
                 .any(|requester| requester.region == region.id)
             {
-                candidate.note = Some("no requester in this region, nothing to load".to_string());
+                candidate.note = Some(NO_REQUESTER.to_string());
                 return candidate;
             }
             let placed = Placement::new(object, bytes, section, Address::LinkTime(region.base));
@@ -928,6 +1084,130 @@ pub fn candidates(
             candidate
         })
         .collect()
+}
+
+/// what a candidate row says when no declared requester reaches its region, which the TOML form reads back as a status rather than as a sentence.
+pub const NO_REQUESTER: &str = "no requester in this region, nothing to load";
+
+/// one difference between the audited placement source and a second one, for one declared object.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Drift {
+    pub object: String,
+    pub kind: DriftKind,
+    pub here: String,
+    pub there: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DriftKind {
+    Regions,
+    Address,
+    Size,
+    AbsentHere,
+    AbsentThere,
+}
+
+impl DriftKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            DriftKind::Regions => "regions",
+            DriftKind::Address => "address",
+            DriftKind::Size => "size",
+            DriftKind::AbsentHere => "absent here",
+            DriftKind::AbsentThere => "absent there",
+        }
+    }
+}
+
+/// how one declared object sits in one audit: placed at link or at run time, the regions it covers, its address and its size.
+///
+/// a run-time object is compared by the reservation it moves within, since that is all a binary or a table says about it.
+fn located(
+    audit: &Audit,
+    name: &str,
+    regions: &[Region],
+) -> Option<(&'static str, Vec<u8>, u64, u64)> {
+    if let Some(placed) = audit
+        .placements
+        .iter()
+        .find(|placed| placed.object.name == name)
+    {
+        return Some((
+            "link",
+            placed.regions(regions),
+            placed.object.addr,
+            placed.object.bytes,
+        ));
+    }
+    audit
+        .runtime_placed
+        .iter()
+        .find(|object| object.name == name)
+        .map(|object| {
+            (
+                "run_time",
+                object.regions.clone(),
+                object.addr,
+                object.span_bytes,
+            )
+        })
+}
+
+/// how the declared objects differ between two audits of one workload, in declaration order.
+pub fn drift(here: &Audit, there: &Audit, workload: &Workload, regions: &[Region]) -> Vec<Drift> {
+    let names = |ids: &[u8]| {
+        ids.iter()
+            .map(|id| region_label(regions, *id))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let mut out = Vec::new();
+    for spec in &workload.objects {
+        let mut push = |kind, here: String, there: String| {
+            out.push(Drift {
+                object: spec.name.clone(),
+                kind,
+                here,
+                there,
+            })
+        };
+        match (
+            located(here, &spec.name, regions),
+            located(there, &spec.name, regions),
+        ) {
+            (None, None) => {}
+            (Some((placed, ..)), None) => {
+                push(DriftKind::AbsentThere, placed.into(), "absent".into())
+            }
+            (None, Some((placed, ..))) => {
+                push(DriftKind::AbsentHere, "absent".into(), placed.into())
+            }
+            (
+                Some((_, here_ids, here_addr, here_bytes)),
+                Some((_, there_ids, there_addr, there_bytes)),
+            ) => {
+                if here_ids != there_ids {
+                    push(DriftKind::Regions, names(&here_ids), names(&there_ids));
+                }
+                if here_addr != there_addr {
+                    push(
+                        DriftKind::Address,
+                        format!("0x{here_addr:08x}"),
+                        format!("0x{there_addr:08x}"),
+                    );
+                }
+                if here_bytes != there_bytes {
+                    push(
+                        DriftKind::Size,
+                        here_bytes.to_string(),
+                        there_bytes.to_string(),
+                    );
+                }
+            }
+        }
+    }
+    out
 }
 
 /// the region a placed object is in, for a caller that wants to print it.

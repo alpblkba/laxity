@@ -1,0 +1,10 @@
+[package]
+name = "laxity-telemetry"
+version = "0.1.0"
+edition = "2021"
+description = "the telemetry wire format parser, capture reading and the serial port lookup the command line and the viewer share"
+publish = false
+
+[dependencies]
+# the same pin crates/laxity-tui and crates/laxity carry, so the lookup and the ports they open come from one version.
+serialport = { version = "=4.10.1", default-features = false }

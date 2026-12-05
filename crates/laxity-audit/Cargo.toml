@@ -8,3 +8,6 @@ description = "the join between an ELF, a platform profile and the cost model"
 laxity-core = { path = "../laxity-core" }
 laxity-elf = { path = "../laxity-elf" }
 laxity-types = { path = "../laxity-types" }
+# the same pair crates/laxity-core reads its own TOML with, so the report is written by the implementation that reads every other document in this tree.
+serde = { version = "1", features = ["derive"] }
+toml = "1"

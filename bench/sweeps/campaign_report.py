@@ -235,9 +235,9 @@ def per_point_table(cap):
                r["bytes_s"], r["xact_s"], flag))
 
 
-def main():
-    args = sys.argv[1:]
-    dirs = [pathlib.Path(a) for a in args] if args else sorted(pathlib.Path("results/raw").iterdir())
+def captures(paths=None):
+    """every campaign capture among the given directories, or under results/raw in sorted order when none are given."""
+    dirs = [pathlib.Path(a) for a in paths] if paths else sorted(pathlib.Path("results/raw").iterdir())
     caps = []
     for d in dirs:
         if not d.is_dir():
@@ -245,6 +245,54 @@ def main():
         cap = load(d)
         if cap is not None:
             caps.append(cap)
+    return caps
+
+
+def gate_rows(caps, campaign=CAMPAIGN_FOCUS):
+    """each gate capture of one campaign, or of every campaign when campaign is empty, with the cell it repeats, the value expected on that image and the coefficient measured."""
+    gates = [c for c in caps if c["kv"].get("experiment", "").startswith("gate-")
+             and (not campaign or c["kv"].get("campaign") == campaign)]
+    rows = []
+    for c in sorted(gates, key=lambda c: c["dir"]):
+        name = c["dir"].split("-", 1)[1]
+        idx = int(name[-1])
+        label, exp = GATE_BY_CAMPAIGN.get(c["kv"].get("campaign"), GATE)[idx]
+        k, _, _ = coefficient(c)
+        rows.append({"dir": c["dir"], "capture": name, "campaign": c["kv"].get("campaign"),
+                     "experiment": c["kv"]["experiment"], "index": idx, "cell": label,
+                     "expected": exp, "measured": k, "diff": k - exp,
+                     "pass": abs(k - exp) <= GATE_TOL})
+    return rows
+
+
+def gate_drift(rows):
+    """each gate cell measured both at the start and at the end, from the rows gate_rows returns."""
+    opens = {r["index"]: r for r in rows if r["experiment"] == "gate-open"}
+    closes = {r["index"]: r for r in rows if r["experiment"] == "gate-close"}
+    return [{"cell": opens[i]["cell"], "open": opens[i]["measured"], "close": closes[i]["measured"],
+             "drift": closes[i]["measured"] - opens[i]["measured"]}
+            for i in sorted(set(opens) & set(closes))]
+
+
+def descriptor_cells(caps):
+    """the descriptor page or permanent 88 bytes cells, by capture name: the baseline, the coefficient, the fit residual and the page the status line names."""
+    d88 = {c["dir"].split("-", 1)[1]: c for c in caps
+           if c["kv"].get("experiment") == "descriptor-88"}
+    cells = {}
+    for name in sorted(d88):
+        c = d88[name]
+        k, _, worst = coefficient(c)
+        page = "?"
+        for f in c["kv"].get("status_line", "").split():
+            if f.startswith("desc="):
+                page = f[5:]
+        cells[name] = {"dir": c["dir"], "campaign": c["kv"].get("campaign"), "base": c["base"],
+                       "coefficient": k, "residual": worst, "page": page}
+    return cells
+
+
+def main():
+    caps = captures(sys.argv[1:])
     if not caps:
         raise SystemExit("no campaign captures found")
 
@@ -281,7 +329,7 @@ def main():
             q = sorted(v)
             return (q[0], q[len(q) // 2], q[min(len(q) - 1, int(0.99 * len(q)))], q[-1], len(q))
 
-        print("\n# job A, paired comparison, one image, aggressor SRAM3\n")
+        print("\n# the default and placed configurations, paired on one image, aggressor SRAM3\n")
         print("  deadline window %.0f cycles, which is 32 ms of audio half buffer at %d Hz" % (window, hz))
         print("  bandwidth sweep points read: 3 at 200 kHz, 4 at 400 kHz, 5 at 800 kHz\n")
         for pt, label in ((3, "200 kHz, the standard point"), (4, "400 kHz"), (5, "800 kHz")):
@@ -371,7 +419,7 @@ def main():
     # gate cells are grouped by campaign, since the expected values belong to an image and pairing an opening cell with a closing cell from another campaign would compare two runs.
     jb = [c for c in caps if c["kv"].get("experiment") == "b-descriptor"]
     if jb:
-        print("\n# job B, the residual of the placed configuration against the descriptor page\n")
+        print("\n# the residual of the placed configuration against the descriptor page\n")
         print("  arena SRAM1, stack SRAM1, aggressor data SRAM3 at the standard point\n")
         print("  %-22s %-22s %10s %10s %12s" %
               ("capture", "descriptor page", "baseline", "coeff", "residual"))
@@ -458,37 +506,24 @@ def main():
                                     max(abs(y - (icept + slope * x)) for x, y in zip(xs, ys))))
         print()
 
-    gates = [c for c in caps if c["kv"].get("experiment", "").startswith("gate-")
-             and c["kv"].get("campaign") == CAMPAIGN_FOCUS] if CAMPAIGN_FOCUS else \
-            [c for c in caps if c["kv"].get("experiment", "").startswith("gate-")]
+    gates = gate_rows(caps)
     if gates:
         print("\n# repeat cells, start and end of the campaign\n")
         print("  %-24s %-44s %9s %9s %9s %s" %
               ("capture", "cell", "expected", "measured", "diff", "gate"))
-        worst = 0.0
-        for c in sorted(gates, key=lambda c: c["dir"]):
-            name = c["dir"].split("-", 1)[1]
-            idx = int(name[-1])
-            label, exp = GATE_BY_CAMPAIGN.get(c["kv"].get("campaign"), GATE)[idx]
-            k, _, _ = coefficient(c)
-            diff = k - exp
-            worst = max(worst, abs(diff))
+        for r in gates:
             print("  %-24s %-44s %9.3f %9.3f %+9.3f %s" %
-                  (name, label, exp, k, diff, "pass" if abs(diff) <= GATE_TOL else "FAIL"))
-        opens = {int(c["dir"][-1]): c for c in gates if c["kv"]["experiment"] == "gate-open"}
-        closes = {int(c["dir"][-1]): c for c in gates if c["kv"]["experiment"] == "gate-close"}
-        if opens and closes:
+                  (r["capture"], r["cell"], r["expected"], r["measured"], r["diff"],
+                   "pass" if r["pass"] else "FAIL"))
+        experiments = set(r["experiment"] for r in gates)
+        if "gate-open" in experiments and "gate-close" in experiments:
             print("\n  %-24s %9s %9s %9s" % ("cell", "open", "close", "drift"))
-            for idx in sorted(set(opens) & set(closes)):
-                ko = coefficient(opens[idx])[0]
-                kc = coefficient(closes[idx])[0]
-                table = GATE_BY_CAMPAIGN.get(opens[idx]["kv"].get("campaign"), GATE)
-                print("  %-24s %9.3f %9.3f %+9.3f" % (table[idx][0], ko, kc, kc - ko))
+            for d in gate_drift(gates):
+                print("  %-24s %9.3f %9.3f %+9.3f" % (d["cell"], d["open"], d["close"], d["drift"]))
         print("\n  worst absolute difference from expected: %.3f against a gate of %.3f\n"
-              % (worst, GATE_TOL))
+              % (max([0.0] + [abs(r["diff"]) for r in gates]), GATE_TOL))
 
-    d88 = {c["dir"].split("-", 1)[1]: c for c in caps
-           if c["kv"].get("experiment") == "descriptor-88"}
+    d88 = descriptor_cells(caps)
     if d88:
         print("\n# the descriptor page or the permanent 88 bytes\n")
         print("  arena in SRAM1, aggressor data in SRAM2, which holds nothing of the victim\n")
@@ -498,19 +533,14 @@ def main():
             cells = []
             for pi in (1, 2, 3, 4):
                 c = d88.get("stress-cl-desc-s%d-p%d" % (st, pi))
-                k, _, _ = coefficient(c) if c else (None, None, None)
+                k = c["coefficient"] if c else None
                 cells.append("%10.3f" % k if k is not None else "        --")
             print("    %-26s %s" % ("SRAM%d" % st, " ".join(cells)))
         print("\n  %-24s %10s %10s %12s %s" %
               ("cell", "baseline", "coeff", "residual", "descriptor page"))
-        for name in sorted(d88):
-            c = d88[name]
-            k, _, worst = coefficient(c)
-            page = "?"
-            for f in c["kv"].get("status_line", "").split():
-                if f.startswith("desc="):
-                    page = f[5:]
-            print("  %-24s %10d %10.3f %12.1f %s" % (name, c["base"], k, worst, page))
+        for name, c in d88.items():
+            print("  %-24s %10d %10.3f %12.1f %s" %
+                  (name, c["base"], c["coefficient"], c["residual"], c["page"]))
         print()
 
     quiet = {c["dir"].split("-", 1)[1]: c for c in caps

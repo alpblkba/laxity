@@ -31,7 +31,7 @@ Press `m` to switch between the diagnostic dashboard and memory view. In memory 
 
 ## Host-side layers
 
-`TelemetryState` owns LX framing, CRC recovery, sequence accounting, session metadata, and ASCII recovery. `WireAdapter` is the only layer that understands the packed requester target and aggressor index used by the STM32 experiment. The firmware fills the index byte with a footprint index or a sweep point depending on the run, and the record does not say which, so the viewer shows it as an index and never converts it to a size. It maps wire placements into `DeviceState`, where a placement range and a containing memory region remain separate objects.
+`TelemetryState` owns LX framing, CRC recovery, sequence accounting, session metadata, and ASCII recovery. It lives in `crates/laxity-telemetry` with the capture reader and the serial port lookup, so `laxity summary` reads a capture without linking the viewer. `WireAdapter` is the only layer that understands the packed requester target and aggressor index used by the STM32 experiment. The firmware fills the index byte with a footprint index or a sweep point depending on the run, and the record does not say which, so the viewer shows it as an index and never converts it to a size. It maps wire placements into `DeviceState`, where a placement range and a containing memory region remain separate objects.
 
 The wire format carries neither a device ID nor a requester ID. The operator selects the matching profile. The adapter names a requester only when that profile declares exactly one DMA requester; otherwise it keeps an explicit unknown LX requester ID instead of choosing between candidates.
 

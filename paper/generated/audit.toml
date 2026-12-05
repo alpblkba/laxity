@@ -1,0 +1,137 @@
+# written by laxity paper in the TOML form of laxity audit; edit the audit or its inputs, not this file, since every run rewrites it
+report_version = 1
+
+[inputs]
+config = "laxity.toml"
+profile = "profiles/stm32u585.toml"
+characterisation = "profiles/stm32u585.characterisation.toml"
+placement_source = "object_table"
+placement_path = "profiles/stm32u585.objects.toml"
+audited_image = "0b78c30aa94b890080537f1ac45f8b7dd34fd7dc15ab78d68944aa252401b50a"
+
+[workload]
+name = "inference"
+clock_hz = 160000000
+window_cyc = 320320
+deadline_cyc = 5046524
+
+[[object]]
+name = "arena"
+placed = "run_time"
+symbols = ["laxity_arena_span"]
+regions = ["sram1", "sram2", "sram3"]
+size_bytes = 2944
+size_from = "declared"
+
+[[object]]
+name = "stack"
+placed = "run_time"
+symbols = ["tx_byte_pool_buffer"]
+regions = ["sram3"]
+size_bytes = 4096
+size_from = "declared"
+
+[[candidate]]
+object = "arena"
+region = "sram1"
+declared = true
+contention = "no_requester"
+unpriced = 0
+quiet = "priced"
+quiet_cyc = 0
+quiet_campaign = "closing-2026-09-19"
+quiet_image = "e64f608343692b751681ef995b037fbb97be437929fff8412af0cf06a03cf9f4"
+
+[[candidate]]
+object = "arena"
+region = "sram2"
+declared = true
+contention = "no_requester"
+unpriced = 0
+quiet = "priced"
+quiet_cyc = 2
+quiet_campaign = "closing-2026-09-19"
+quiet_image = "e64f608343692b751681ef995b037fbb97be437929fff8412af0cf06a03cf9f4"
+
+[[candidate]]
+object = "arena"
+region = "sram3"
+declared = true
+contention = "priced"
+contention_low = 3741
+contention_high = 3741
+unpriced = 0
+quiet = "priced"
+quiet_cyc = 31
+quiet_campaign = "closing-2026-09-19"
+quiet_image = "e64f608343692b751681ef995b037fbb97be437929fff8412af0cf06a03cf9f4"
+
+[[candidate]]
+object = "arena"
+region = "sram4"
+declared = false
+contention = "no_requester"
+unpriced = 0
+quiet = "unknown"
+
+[[candidate]]
+object = "stack"
+region = "sram1"
+declared = true
+contention = "no_requester"
+unpriced = 0
+quiet = "priced"
+quiet_cyc = 0
+quiet_campaign = "closing-2026-09-19"
+quiet_image = "e64f608343692b751681ef995b037fbb97be437929fff8412af0cf06a03cf9f4"
+
+[[candidate]]
+object = "stack"
+region = "sram2"
+declared = true
+contention = "no_requester"
+unpriced = 0
+quiet = "priced"
+quiet_cyc = 2
+quiet_campaign = "closing-2026-09-19"
+quiet_image = "e64f608343692b751681ef995b037fbb97be437929fff8412af0cf06a03cf9f4"
+
+[[candidate]]
+object = "stack"
+region = "sram3"
+declared = true
+contention = "priced"
+contention_low = 3229
+unpriced = 1
+quiet = "priced"
+quiet_cyc = 31
+quiet_campaign = "closing-2026-09-19"
+quiet_image = "e64f608343692b751681ef995b037fbb97be437929fff8412af0cf06a03cf9f4"
+
+[[candidate]]
+object = "stack"
+region = "sram4"
+declared = false
+contention = "no_requester"
+unpriced = 0
+quiet = "unknown"
+
+[[diagnostic]]
+kind = "table_not_checked_against_binary"
+
+[[diagnostic]]
+kind = "coefficient_for_another_workload"
+object = "runtime.state"
+
+[[diagnostic]]
+kind = "measured_on_another_image"
+object = "arena"
+
+[[diagnostic]]
+kind = "measured_on_another_image"
+object = "stack"
+
+[total]
+state = "none"
+priced_terms = 0
+deadline_share_percent = 6.3

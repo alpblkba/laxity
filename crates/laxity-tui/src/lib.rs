@@ -6,27 +6,24 @@ mod measurement;
 mod model;
 mod profile;
 mod scene;
-pub mod telemetry;
 mod wire;
+
+// re-exported so that this crate's own telemetry:: paths keep resolving after the parser moved out.
+pub use laxity_telemetry::telemetry;
 
 mod capture;
 mod cli;
 mod draw;
 mod format;
-mod serial;
 
-pub use capture::{records, Capture};
 pub use cli::{check_cli, run_cli};
-pub use serial::find_serial_port;
 
 use capture::*;
 use cli::*;
 use format::*;
-use serial::*;
 
 use std::{
     collections::{BTreeMap, VecDeque},
-    env,
     fs::{File, OpenOptions},
     io::{self, Read, Write},
     net::{SocketAddr, UdpSocket},
@@ -43,10 +40,10 @@ use ratatui::{
     widgets::{Block, BorderType, Borders, Cell, Paragraph, Row, Table, Wrap},
     DefaultTerminal, Frame,
 };
-use serialport::{
-    DataBits, FlowControl, Parity, SerialPort, SerialPortInfo, SerialPortType, StopBits,
-};
+use serialport::{DataBits, FlowControl, Parity, SerialPort, StopBits};
 use tachyonfx::{fx, EffectManager, Interpolation};
+
+use laxity_telemetry::find_serial_port;
 
 use audit::AuditModel;
 use experiment::{
@@ -943,7 +940,7 @@ fn headless_summary(stats: &Stats) -> String {
 mod tests {
     use super::*;
     use ratatui::{backend::TestBackend, buffer::Buffer, Terminal};
-    use std::fs;
+    use std::{env, fs};
     use telemetry::{
         LxHeader, LxPlacement, LxRecord, Metadata, PLACEMENT_ALT_ADDR, PLACEMENT_CONTROL,
     };

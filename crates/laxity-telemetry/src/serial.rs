@@ -1,6 +1,7 @@
 //! finding the board's serial port among the ones the host lists.
 
-use super::*;
+use serialport::{SerialPortInfo, SerialPortType};
+use std::{env, path::PathBuf};
 
 /// the board's virtual COM port, resolved the one way this tree resolves it.
 ///
@@ -75,16 +76,6 @@ pub(crate) fn is_stlink_label(value: &str) -> bool {
         .collect::<String>()
         .to_ascii_lowercase()
         .contains("stlink")
-}
-
-pub(crate) fn same_path(left: &Path, right: &Path) -> bool {
-    if left == right {
-        return true;
-    }
-    match (left.canonicalize(), right.canonicalize()) {
-        (Ok(left), Ok(right)) => left == right,
-        _ => false,
-    }
 }
 
 #[cfg(test)]

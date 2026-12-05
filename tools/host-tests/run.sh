@@ -85,8 +85,20 @@ for stream in stream corrupt; do
   done
 done
 
+# laxity summary prints the Rust reader's view of the lines the parser prints, so both read the C writer's streams and every simulator scenario and have to agree line for line, apart from the cell label the helper maps back.
+cargo build -q -p laxity --locked
+./tools/laxity-sim/build.sh "$OUT/sim" >/dev/null
+for scenario in scenarios/*.lxs; do
+  name=$(basename "$scenario" .lxs)
+  "$OUT/sim/laxity-sim" --scenario "$name" --seed 1 --output "$OUT/sim/$name.bin" >/dev/null 2>&1
+done
+for stream in "$OUT/stream.bin" "$OUT/corrupt.bin" "$OUT"/sim/*.bin; do
+  python3 tools/host-tests/summary_matches_parser.py "$stream" "${CARGO_TARGET_DIR:-target}/debug/laxity" || fail=1
+done
+
 [ "$fail" -eq 0 ] && echo "parser ok" || { echo "parser checks failed"; exit 1; }
 
 python3 tools/host-tests/test_toml.py
 python3 tools/host-tests/test_audio_loss.py
+python3 tools/host-tests/test_paper.py
 # the audit's checks moved to crates/laxity-core and crates/laxity-audit when the Python audit was removed, so they run under cargo test --workspace rather than here.

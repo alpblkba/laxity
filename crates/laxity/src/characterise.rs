@@ -8,7 +8,7 @@ use std::process::Command;
 use std::time::Duration;
 
 use laxity_core::characterisation::Basis;
-use laxity_tui::telemetry::LxRecord;
+use laxity_telemetry::telemetry::LxRecord;
 
 use crate::console;
 
@@ -347,7 +347,7 @@ pub fn run(args: &[String]) -> Result<String, String> {
 
     let bytes = std::fs::read(format!("{dir}/telemetry.bin"))
         .map_err(|error| format!("cannot read {dir}/telemetry.bin: {error}"))?;
-    let capture = laxity_tui::records(&bytes)?;
+    let capture = laxity_telemetry::records(&bytes)?;
 
     let after = image_hash()?;
     if after != before {
@@ -519,7 +519,13 @@ fn basis_of(fit: &Fit) -> (Basis, Option<String>) {
     )
 }
 
-fn report(cell: &Cell, fit: &Fit, capture: &laxity_tui::Capture, image: &str, dir: &str) -> String {
+fn report(
+    cell: &Cell,
+    fit: &Fit,
+    capture: &laxity_telemetry::Capture,
+    image: &str,
+    dir: &str,
+) -> String {
     let mut out = String::new();
     let (basis, why) = basis_of(fit);
 

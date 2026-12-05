@@ -52,8 +52,6 @@ fn every_subcommand_answers_without_reading_a_file_or_opening_a_port() {
         ],
         vec!["console", "i7c"],
         vec!["console", "j", "--allow-reset"],
-        vec!["tui", "--file", "a-capture-that-does-not-exist.bin"],
-        vec!["tui", "--serial"],
         vec![
             "audit",
             "no-such.elf",
@@ -62,12 +60,80 @@ fn every_subcommand_answers_without_reading_a_file_or_opening_a_port() {
         ],
         // the discovering form takes no arguments and the dry run answers for it without walking anything.
         vec!["audit"],
+        vec!["audit", "--format", "toml"],
+        vec!["audit", "--place", "arena=sram3", "--place", "stack=sram1"],
+        vec!["audit", "--against", "no-such-objects.toml"],
+        vec!["audit", "--explain"],
+        vec!["audit", "--check-deadline"],
+        vec![
+            "audit",
+            "--format",
+            "text",
+            "--check-deadline",
+            "no-such.elf",
+            "no-such-profile.toml",
+            "no-such-characterisation.toml",
+        ],
+        vec!["summary", "a-capture-that-does-not-exist"],
+        vec!["paper"],
+        vec![
+            "paper",
+            "--captures",
+            "no-such-captures",
+            "--out",
+            "no-such-out",
+        ],
         vec!["doctor"],
     ] {
         let (ok, text) = dry_run(&args);
         assert!(ok, "{args:?} was refused: {text}");
         assert!(text.contains("arguments accepted"), "{args:?} said {text}");
     }
+}
+
+/// the viewer's arguments are checked by the viewer, so these run only in a build that carries it.
+#[cfg(feature = "tui")]
+#[test]
+fn the_viewer_answers_without_reading_a_file_or_opening_a_port() {
+    for args in [
+        vec!["tui", "--file", "a-capture-that-does-not-exist.bin"],
+        vec!["tui", "--serial"],
+    ] {
+        let (ok, text) = dry_run(&args);
+        assert!(ok, "{args:?} was refused: {text}");
+        assert!(text.contains("arguments accepted"), "{args:?} said {text}");
+    }
+}
+
+/// a build without the viewer says so and how to get it back, rather than calling tui an unknown subcommand.
+#[cfg(not(feature = "tui"))]
+#[test]
+fn a_build_without_the_viewer_refuses_tui_and_says_how_to_get_it() {
+    let message = "laxity tui: this laxity was built without the viewer; reinstall it with the default features";
+    for args in [
+        vec!["--dry-run", "tui"],
+        vec!["tui"],
+        vec!["tui", "--file", "x.bin"],
+    ] {
+        let out = Command::new(binary())
+            .args(&args)
+            .current_dir(env!("CARGO_MANIFEST_DIR"))
+            .output()
+            .expect("the laxity binary runs");
+        assert_eq!(out.status.code(), Some(1), "{args:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&out.stderr).trim_end(),
+            message,
+            "{args:?}"
+        );
+    }
+    let help = Command::new(binary())
+        .arg("--help")
+        .output()
+        .expect("the laxity binary runs");
+    let help = String::from_utf8_lossy(&help.stdout);
+    assert!(!help.contains("laxity tui --help"), "{help}");
+    assert!(help.contains("left out of this build"), "{help}");
 }
 
 /// a console key outside the alphabet and a cell this binary does not carry are argument errors, so the dry run answers them without a board.
@@ -95,6 +161,37 @@ fn an_argument_the_binary_does_not_accept_is_refused_by_the_dry_run() {
     let (ok, text) = dry_run(&["characterise", "--requester", "emw3080"]);
     assert!(!ok);
     assert!(text.contains("usage: laxity characterise"), "{text}");
+
+    let (ok, text) = dry_run(&["summary"]);
+    assert!(!ok);
+    assert!(text.contains("usage: laxity summary PATH"), "{text}");
+
+    for (args, said) in [
+        (
+            vec!["audit", "--format", "yaml"],
+            "--format takes text or toml",
+        ),
+        (
+            vec!["audit", "--place", "arena"],
+            "--place takes OBJECT=REGION",
+        ),
+        (vec!["audit", "--against"], "--against takes a path"),
+        (vec!["audit", "--explain", "--format", "toml"], "--explain"),
+        (
+            vec!["audit", "--check-deadline=yes"],
+            "unknown flag --check-deadline=yes",
+        ),
+        (
+            vec!["audit", "--check-deadline", "one.elf"],
+            "usage: laxity audit",
+        ),
+        (vec!["paper", "--out"], "--out takes a directory"),
+        (vec!["paper", "generated"], "usage: laxity paper"),
+    ] {
+        let (ok, text) = dry_run(&args);
+        assert!(!ok, "{args:?} was accepted: {text}");
+        assert!(text.contains(said), "{args:?} said {text}");
+    }
 
     let (ok, text) = dry_run(&["nonsense"]);
     assert!(!ok);

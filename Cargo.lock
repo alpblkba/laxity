@@ -352,6 +352,7 @@ version = "0.1.0"
 dependencies = [
  "laxity-audit",
  "laxity-core",
+ "laxity-telemetry",
  "laxity-tui",
  "serialport",
 ]
@@ -363,6 +364,8 @@ dependencies = [
  "laxity-core",
  "laxity-elf",
  "laxity-types",
+ "serde",
+ "toml",
 ]
 
 [[package]]
@@ -386,12 +389,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "laxity-telemetry"
+version = "0.1.0"
+dependencies = [
+ "serialport",
+]
+
+[[package]]
 name = "laxity-tui"
 version = "0.1.0"
 dependencies = [
  "crossterm",
  "laxity-audit",
  "laxity-core",
+ "laxity-telemetry",
  "ratatui",
  "serde",
  "serialport",

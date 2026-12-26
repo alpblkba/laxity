@@ -24,12 +24,13 @@ About half of the extra cycles in the result above do not belong to the arena. M
 
 Both runs come from uncommitted working trees, built at -O0 with a 2,944-byte arena and a small classifier. At the aggressor's full rate the absolute cost is about 0.19 ms per pass, which is not the cost of typical peripheral traffic. [RESULTS.md](RESULTS.md) carries the setup and every figure behind this section. What Laxity contributes is the method: finding which objects pay for interference and estimating that cost for a given placement.
 
-## What it does today (Dec 1, 2026)
+## What it does today (Dec 26, 2026)
 
 - Measures inference latency in CPU cycles while moving the activation arena between SRAM banks at runtime.
 - Streams telemetry with sequence numbers and CRCs to detect missing or damaged frames.
 - Reads ELF symbols and maps allocated objects to memory regions, including objects spanning banks or lying outside the platform profile.
-- Estimates placement costs from declared requester transaction rates and contention coefficients, retaining the basis and source image of each coefficient.
+- Estimates placement costs from declared requester transaction rates and contention coefficients, as a range where the coefficient is a range, retaining the basis and source image of each coefficient.
+- Checks a placement against the deadline, and passes it only when every declared object is placed and every overlap carries a number.
 - Displays live or recorded measurements in a terminal viewer, including memory placement and median and p99 latency for each cell.
 - Provides a simulator and checked-in scenarios for using the host tools without a board.
 
@@ -39,11 +40,13 @@ On a terminal, `laxity` with no arguments opens the viewer's home screen. From t
 
 ## The cost of sharing a bank
 
-The cost model follows the workload's objects and the competing requester's traffic. For each bank an object shares with the requester, the audit applies that object's contention coefficient. Moving an object within the same bank does not change the estimate. The model adds a separate term when the DMA descriptor page shares a bank with the workload, and a quiet charge once per occupied bank when no requester is running.
+The cost model follows the workload's objects and the competing requester's traffic. For each bank an object shares with the requester, the audit applies that object's contention coefficient. Moving an object within the same bank does not change the estimate. The model adds a separate term when the DMA descriptor page shares a bank with the workload, and a quiet charge, paid with no requester running, once per bank that a movable object occupies.
 
 <img src="docs/diagrams/generated/cost-model.svg" width="880" alt="Contention costs for objects sharing SRAM banks with a requester, including a separate DMA descriptor fetch term">
 
-The stack coefficient comes from campaigns that varied stack and arena placement independently. The descriptor term is less well understood. The eight descriptor cells in `closing-2026-09-19` (image `e64f6083`) do not establish how descriptor interference combines across objects, so a descriptor coefficient applies only to its measured region. Coefficients borrowed from another part are order-of-magnitude estimates, and means across configurations retain their provenance. The [experiment record](docs/experiments/README.md) describes the measurements behind the model and its limitations.
+The stack coefficient comes from campaigns that varied stack and arena placement independently. The descriptor term is less well understood. The eight descriptor cells in `closing-2026-09-19` (image `e64f6083`) do not establish how descriptor interference combines across objects, so a descriptor coefficient applies only to its measured region. Coefficients borrowed from another part are order-of-magnitude estimates. The [experiment record](docs/experiments/README.md) describes the measurements behind the model and its limitations.
+
+The arena, stack and descriptor coefficients are filed as ranges, since the stack's cost per transaction moves with the requester's rate. `bench/sweeps/coefficient_ranges.py` derives them from the recorded inference points in `bench/sweeps/cells.tsv`, and a host test fails when a filed range and that table disagree. The model prices 560 of those points, 435 of which took no part in deriving a range, and none of the 560 costs more than its high end. The points cover 3.2 to 51.2 million transactions per second, so the ranges say nothing about a slower requester.
 
 ## Audit without a board
 
@@ -85,7 +88,7 @@ laxity audit \
 
 </details>
 
-The report distinguishes measured, declared, bounded, borrowed and averaged coefficients. When a measurement comes from another firmware image, the report identifies its source image. Missing coefficients and transaction rates remain unknown. If any declared overlap cannot be priced, the audit reports a lower bound with no upper bound.
+The report distinguishes measured, declared, bounded, borrowed and averaged coefficients. When a measurement comes from another firmware image, the report identifies its source image. Missing coefficients and transaction rates remain unknown. If any declared overlap cannot be priced, the audit reports a lower bound with no upper bound, and `--check-deadline` does not pass. No placement of the reference application passes today, because the radio's receive buffer shares SRAM3 with 88 bytes of inference state and that pair has not been measured.
 
 An ELF describes storage reserved at link time. It does not describe allocations inside the ThreadX byte pool or the arena at runtime, so the audit evaluates each declared candidate region rather than assuming one actual placement. It reports placement and estimated cost without relocating objects.
 

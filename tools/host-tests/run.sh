@@ -101,4 +101,5 @@ done
 python3 tools/host-tests/test_toml.py
 python3 tools/host-tests/test_audio_loss.py
 python3 tools/host-tests/test_paper.py
+python3 tools/host-tests/test_coefficient_ranges.py
 # the audit's checks moved to crates/laxity-core and crates/laxity-audit when the Python audit was removed, so they run under cargo test --workspace rather than here.

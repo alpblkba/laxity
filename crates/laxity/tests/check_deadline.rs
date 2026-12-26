@@ -23,18 +23,46 @@ fn an_unpriced_overlap_exits_4_with_the_verdict_last() {
     assert!(last.starts_with("deadline no upper bound"), "{last}");
 }
 
-/// under the TOML form the verdict goes to stderr, so that standard output stays a document a parser reads.
+/// under the TOML form the verdict goes to stderr, so that standard output stays a document a parser reads. the shipped configuration has no placement within its deadline while the radio's receive buffer shares SRAM3 with the inference state unmeasured, so this runs on a copy without the radio, with its paths made absolute.
 #[test]
 fn a_placement_within_the_deadline_exits_0_and_keeps_the_toml_clean() {
-    let out = audit(&[
-        "--format",
-        "toml",
-        "--place",
-        "arena=sram1",
-        "--place",
-        "stack=sram1",
-        "--check-deadline",
-    ]);
+    let root = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
+        .canonicalize()
+        .unwrap();
+    let shipped = std::fs::read_to_string(root.join("laxity.toml")).unwrap();
+    let radio = "[[requester]]\nname = \"emw3080\"\nendpoint = \"spi dma\"\nobject = \"wifi.packet_pool\"\n";
+    assert_eq!(shipped.matches(radio).count(), 1, "the radio block moved");
+    let platform = "platform = \"stm32u585\"\n";
+    let copy = shipped
+        .replace(radio, "")
+        .replace("= \"build/", &format!("= \"{}/build/", root.display()))
+        .replace("= \"profiles/", &format!("= \"{}/profiles/", root.display()))
+        .replacen(
+            platform,
+            &format!(
+                "{platform}profile = \"{0}/profiles/stm32u585.toml\"\ncharacterisation = \"{0}/profiles/stm32u585.characterisation.toml\"\n",
+                root.display()
+            ),
+            1,
+        );
+    let dir = std::env::temp_dir().join(format!("laxity-no-radio-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("laxity.toml"), copy).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_laxity"))
+        .arg("audit")
+        .args([
+            "--format",
+            "toml",
+            "--place",
+            "arena=sram1",
+            "--place",
+            "stack=sram1",
+            "--check-deadline",
+        ])
+        .current_dir(&dir)
+        .output()
+        .expect("the laxity binary runs");
+    std::fs::remove_dir_all(&dir).unwrap();
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(0), "{stdout}{stderr}");

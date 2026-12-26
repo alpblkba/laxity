@@ -191,6 +191,8 @@ pub struct ObjectSpec {
     pub declared_candidates: Vec<String>,
     /// the symbol whose extent this object moves within, when the declaration names one. it reaches the candidate check and nothing else.
     pub extent_symbol: Option<String>,
+    /// false only when the declaration says movable = false, and it decides whether the object pays a quiet charge.
+    pub movable: bool,
     /// whether the declared names are two names for one object rather than the several symbols one object is made of.
     ///
     /// symbol and map_symbol are the first case, where only one of the two is ever expected to resolve, and a symbols list is the second, which is how the 88 bytes of runtime state are four of them. symbol_names() flattens both into one vector and the audit sums whatever it resolves, so without this the two shapes are the same shape here and the first is wrong in silence from the moment both of its names are in the image.
@@ -326,6 +328,7 @@ impl DeclaredWorkload {
                 declared_address: object.address,
                 declared_candidates: object.regions.clone(),
                 extent_symbol: object.extent_symbol.clone(),
+                movable: object.movable.unwrap_or(true),
                 aliases: object.symbols.is_empty(),
             })
             .collect();
@@ -565,6 +568,8 @@ impl Provenance {
 pub struct Audit {
     pub provenance: Provenance,
     pub placements: Vec<Placement>,
+    /// the placements that pay a quiet charge, which are the ones not declared immovable. the charges were measured by moving objects between regions while the immovable ones stayed where the linker put them, so every cell already holds what those cost, the one that reads 0 included.
+    pub quiet_placements: Vec<Placement>,
     /// objects the characterisation or the workload names that the source does not carry, or that landed outside every declared region.
     pub unplaced: Vec<String>,
     /// coefficients that price nothing here, because the object they name is not in this binary or the requester they name is not declared.
@@ -653,8 +658,19 @@ pub fn audit_from(
         workload.window_cycles,
         profile.clock_hz,
     )?;
+    let quiet_placements: Vec<Placement> = join
+        .placements
+        .iter()
+        .filter(|placement| {
+            !workload
+                .objects
+                .iter()
+                .any(|spec| spec.name == placement.object.name && !spec.movable)
+        })
+        .cloned()
+        .collect();
     let quiet = quiet_cost(
-        &join.placements,
+        &quiet_placements,
         characterisation,
         &profile.regions,
         &workload.name,
@@ -669,6 +685,7 @@ pub fn audit_from(
             audited_image: audited_image.map(str::to_string).or(source_image),
         },
         placements: join.placements,
+        quiet_placements,
         unplaced: join.unplaced,
         unattached,
         other_workload,
@@ -1409,14 +1426,14 @@ mod tests {
             Objects::Elf(&elf),
         )
         .unwrap();
-        // two objects, because two [[object]] blocks name workload inference. runtime.state names workload runtime and is not one of them.
+        // three objects, because three [[object]] blocks name workload inference, runtime.state among them since its 88 bytes are the inference pass's own state.
         let names: Vec<&str> = declared
             .workload
             .objects
             .iter()
             .map(|spec| spec.name.as_str())
             .collect();
-        assert_eq!(names, ["arena", "stack"]);
+        assert_eq!(names, ["arena", "stack", "runtime.state"]);
         assert_eq!(declared.declared_window, Some(320_320));
         assert_eq!(declared.deadline_cycles, Some(5_046_524));
         assert!(declared.unresolved.is_empty(), "{:?}", declared.unresolved);
@@ -1474,12 +1491,17 @@ mod tests {
             .find(|term| term.endpoint == "descriptors")
             .unwrap();
         let window = work.window_cycles as f64 / profile.clock_hz as f64;
-        let expected = 0.020 * 12_800_000.0 * window;
+        let xacts = 12_800_000.0 * window;
         assert!(
-            (term.low.unwrap() - expected).abs() < 1e-9,
-            "{term:?}, expected {expected}"
+            (term.low.unwrap() - 0.013 * xacts).abs() < 1e-9,
+            "{term:?}, expected a low end of {}",
+            0.013 * xacts
         );
-        assert_eq!(term.low, term.high);
+        assert!(
+            (term.high.unwrap() - 0.022 * xacts).abs() < 1e-9,
+            "{term:?}, expected a high end of {}",
+            0.022 * xacts
+        );
     }
 
     /// the arena is declared by the reservation the binary carries, so the shipped declaration resolves without naming a symbol the image does not have.

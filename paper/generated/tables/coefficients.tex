@@ -3,10 +3,12 @@
 \toprule
 overlap & basis & cycles per transaction & campaign & image \\
 \midrule
-stack x gpdma1 data & measured & 0.106 & descriptor-free-2026-09-26 & \texttt{653627b4} \\
-arena x gpdma1 data & measured & 0.146 & descriptor-free-2026-09-26 & \texttt{653627b4} \\
-stack x gpdma1 descriptors in sram3 & measured & 0.020 & closing-2026-09-19 & \texttt{e64f6083} \\
-runtime.state x gpdma1 data & bounded & 0.000 to 0.001 & closing-2026-09-19 & \texttt{e64f6083} \\
+stack x gpdma1 data & mean & 0.099 to 0.141 & descriptor-free-2026-09-26 & \texttt{653627b4} \\
+arena x gpdma1 data & mean & 0.145 to 0.154 & descriptor-free-2026-09-26 & \texttt{653627b4} \\
+arena x gpdma1 descriptors in sram3 & mean & 0.019 to 0.023 & arena-or-stack-2026-09-16 & \texttt{1d8018d5} \\
+stack x gpdma1 descriptors in sram3 & mean & 0.013 to 0.022 & arena-or-stack-2026-09-16 & \texttt{1d8018d5} \\
+runtime.state x gpdma1 data & bounded & 0.000 to 0.008 & paired-2026-09-19 & \texttt{85945acb} \\
+runtime.state x gpdma1 descriptors in sram3 & bounded & 0.000 to 0.002 & closing-2026-09-19 & \texttt{e64f6083} \\
 stack x emw3080 spi dma & unmeasured & unknown & none & none \\
 \bottomrule
 \end{tabular}

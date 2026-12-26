@@ -57,8 +57,9 @@ movable = true
 regions = ["sram1", "sram2", "sram3", "sram4"]
 
 [[object]]
-workload = "runtime"
-name = "state"
+# these 88 bytes are the inference pass's own state, so they belong to the inference workload's audit, and runtime.state is the name the characterisation files their coefficients under.
+workload = "inference"
+name = "runtime.state"
 symbols = ["laxity_net_ctx", "laxity_out", "laxity_arena", "laxity_net"]
 movable = false
 note = "fixed by the linker and declared immovable"
@@ -73,7 +74,7 @@ transactions_per_second = 12800000
 name = "gpdma1"
 endpoint = "descriptors"
 object = "laxity.desc"
-# data transactions per second and not descriptor fetches, because the descriptor coefficient was fitted against data transactions: coefficient() in bench/sweeps/campaign_report.py takes x as the data transaction count, and the capture behind 0.020 ran 64 data transactions per 256 byte block. the 200000 blocks per second the channel runs at is therefore 12800000 here, the same count the data endpoint declares.
+# data transactions per second and not descriptor fetches, because the descriptor coefficient was fitted against data transactions: coefficient() in bench/sweeps/campaign_report.py takes x as the data transaction count, and the captures behind the descriptor coefficients ran 64 data transactions per 256 byte block. the 200000 blocks per second the channel runs at is therefore 12800000 here, the same count the data endpoint declares.
 transactions_per_second = 12800000
 
 [[requester]]

@@ -469,9 +469,9 @@ mod tests {
             .as_array()
             .and_then(|rows| {
                 rows.iter()
-                    .find(|row| row["basis"].as_str() == Some("measured"))
+                    .find(|row| row["basis"].as_str() == Some("mean"))
             })
-            .unwrap_or_else(|| panic!("no measured term in {rendered}"));
+            .unwrap_or_else(|| panic!("no mean term in {rendered}"));
         let mut keys: Vec<&str> = row.as_table().unwrap().keys().map(String::as_str).collect();
         keys.sort();
         assert_eq!(
@@ -483,11 +483,12 @@ mod tests {
                 "cycles_low",
                 "endpoint",
                 "image",
+                "maximum",
+                "minimum",
                 "object",
                 "priced",
                 "region",
-                "requester",
-                "value"
+                "requester"
             ],
             "{rendered}"
         );
@@ -504,7 +505,14 @@ mod tests {
     /// a cycle count that is not a finite number has no TOML integer, and dropping its key would read as a row that was never priced, so the row is named in an error instead.
     #[test]
     fn a_cycle_count_that_is_not_finite_is_an_error_naming_its_row() {
-        let result = rendered_with("non-finite", None, Some(("value = 0.146", "value = 1e308")));
+        let result = rendered_with(
+            "non-finite",
+            None,
+            Some((
+                "minimum = 0.145\nmaximum = 0.154",
+                "minimum = 1e308\nmaximum = 1e308",
+            )),
+        );
         let error = match result {
             Ok(text) => panic!("the infinite count was written or dropped: {text}"),
             Err(error) => error,

@@ -19,6 +19,7 @@ TOOLS = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(TOOLS))
 sys.path.insert(0, str(TOOLS.parent / "bench" / "sweeps"))
 import campaign_report
+import coefficient_ranges
 import laxity_toml
 import telemetry_parse
 
@@ -39,6 +40,7 @@ SHARED_BANK = (("20260909T175908Z-contention-sweep", 3), ("20261003T001044Z-audi
 # the campaigns behind the data coefficients, the descriptor table and the decomposition, as the characterisation and the appendix name them.
 DATA_CAMPAIGN = "descriptor-free-2026-09-26"
 DESCRIPTOR_CAMPAIGN = "closing-2026-09-19"
+RANGE_DESCRIPTOR_CAMPAIGN = "arena-or-stack-2026-09-16"
 GATE_CAMPAIGNS = ("closing-2026-09-19", "final-2026-09-19")
 
 DIGITS = ("Zero", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine")
@@ -244,8 +246,8 @@ def joined(items):
 
 # the paragraphs of the appendix that carry no condition, as the co-architect wrote them.
 FIXED = {
-    "coefficient-method": "The contention coefficient of an object against a requester endpoint is the least squares slope, fitted through the origin, of the victim's median execution time delta against the number of requester transactions in the measured window. The number of transactions in a window is the requested transaction rate times the uncontended window, so the normaliser does not move with the effect it normalises. Points above \\lxFitCeiling{} transactions per second are left out of the fit, because the sweeps saturate there. A capture whose aggressor progress counter never advanced is a broken run and not a null result, since a channel that failed to start leaves the same timing as one that caused no contention.",
-    "coefficients": "On image \\lxImageDescriptorFree{}, the arena pays \\lxCoefArenaData{} cycles per GPDMA1 data transaction and the stack pays \\lxCoefStackData{}. The values are the means of \\lxCellsArenaData{} and \\lxCellsStackData{} cells of the \\texttt{descriptor-free-2026-09-26} campaign respectively, taken with the descriptor page in SRAM4, where no victim object sits. The arena's cells range from \\lxArenaSpreadLow{} to \\lxArenaSpreadHigh{} and the stack's from \\lxStackSpreadLow{} to \\lxStackSpreadHigh{} across the three regions, and these cells do not settle whether either coefficient depends on the region. On image \\lxImageClosing{}, a descriptor page in SRAM3 beside the stack costs \\lxCoefStackDescSRAMThree{} cycles per data transaction. With the page in SRAM1, the same table reads \\lxDescArenaAlone{} beside the arena alone and \\lxDescArenaStack{} beside the arena and the stack, and these single cells do not separate a per object sum from a term that differs between banks.",
+    "coefficient-method": "The contention coefficient of an object against a requester endpoint is the victim's median execution time delta divided by the number of requester transactions in the measured window, taken at every rate of a sweep and filed as the range those points span. The number of transactions in a window is the requested transaction rate times the uncontended window, so the normaliser does not move with the effect it normalises. The fit figure, the gate cells and the descriptor cells use one number per cell instead, the least squares slope through the origin over the points up to \\lxFitCeiling{} transactions per second, because an earlier sweep saturated above that rate. A slope summarises a cell and is not an upper bound on it, so the audit does not price with it. A capture whose aggressor progress counter never advanced is a broken run and not a null result, since a channel that failed to start leaves the same timing as one that caused no contention.",
+    "coefficients": "Each coefficient is a range, the smallest and the largest cost per transaction over the points of its cells, where the cost of a point is its median delta divided by the transactions in its window, rounded outwards to three decimals. Every point was requested at \\lxRangeRateLow{} to \\lxRangeRateHigh{} transactions per second, and no inference capture was taken below that, so the ranges say nothing about a slower requester. On image \\lxImageDescriptorFree{}, the arena pays \\lxCoefArenaDataLow{} to \\lxCoefArenaDataHigh{} cycles per GPDMA1 data transaction and the stack pays \\lxCoefStackDataLow{} to \\lxCoefStackDataHigh{}, over \\lxCellsArenaData{} and \\lxCellsStackData{} cells of the \\texttt{descriptor-free-2026-09-26} campaign respectively, taken with the descriptor page in SRAM4, where no victim object sits. The stack's cost per transaction changes with the rate, which is why its range is the wider one. On image \\lxImageArenaOrStack{}, a descriptor page in SRAM3 costs \\lxCoefArenaDescSRAMThreeLow{} to \\lxCoefArenaDescSRAMThreeHigh{} cycles per data transaction beside the arena and \\lxCoefStackDescSRAMThreeLow{} to \\lxCoefStackDescSRAMThreeHigh{} beside the stack, from the \\texttt{arena-or-stack-2026-09-16} campaign. On image \\lxImageClosing{}, with the page in SRAM1, the closing table reads \\lxDescArenaAlone{} beside the arena alone and \\lxDescArenaStack{} beside the arena and the stack, and these single cells do not separate a per object sum from a term that differs between banks.",
     "quiet-charge": "With every requester off, occupying a region costs the inference victim \\lxQuietSRAMOne{}, \\lxQuietSRAMTwo{} and \\lxQuietSRAMThree{} cycles in SRAM1, SRAM2 and SRAM3, measured on image \\lxImageClosing{} over nine cells that cross the arena's region with the stack's. The charge is made once per occupied region, however many objects sit in it. The inference victim's access count was never counted, so these charges stay with that victim and are not scaled to another workload.",
     "controls": "Raising the byte rate fourfold at a fixed transaction rate moved the victim from \\lxBandwidthBase{} to \\lxBandwidthFourfold{} cycles, in two captures taken \\lxBandwidthMinutesApart{} minutes apart. That control ran on a different workload from the inference cell below, so it rules out a bandwidth explanation and does not measure the inference result a second time. In one cell with one arena placement, an aggressor issuing \\lxHeadlineRate{} million transactions per second into the arena's bank moves the inference pass from \\lxHeadlineOff{} to \\lxHeadlineOn{} cycles, a difference of \\lxHeadlineDelta{} cycles or \\lxHeadlinePercent{} percent.",
 }
@@ -428,7 +430,7 @@ def generate(root, audit_path, captures_dir, out):
     m("lxGateTolerance", coefficient_text(campaign_report.GATE_TOL), "declared, bench/sweeps/campaign_report.py, GATE_TOL")
 
     # images, from the characterisation's campaigns
-    for macro, name in (("lxImageDescriptorFree", DATA_CAMPAIGN), ("lxImageClosing", DESCRIPTOR_CAMPAIGN)):
+    for macro, name in (("lxImageDescriptorFree", DATA_CAMPAIGN), ("lxImageClosing", DESCRIPTOR_CAMPAIGN), ("lxImageArenaOrStack", RANGE_DESCRIPTOR_CAMPAIGN)):
         attempt(macro, "declared, %s, %s campaign entry" % (inputs.name(char_path), name), lambda name=name: image(campaigns[name]["image_sha256"]))
 
     # the data coefficients, re-derived as the mean of the cells whose aggressor shares one object's region and not the other's
@@ -438,33 +440,34 @@ def generate(root, audit_path, captures_dir, out):
                 return entry
         raise KeyError("no characterisation entry for %s x %s %s" % (obj, requester, endpoint))
 
-    def checked(entry, derived, what):
-        """the derived value when it rounds to the characterisation's, and a gap naming both otherwise."""
-        if coefficient_text(derived) != coefficient_text(entry["value"]):
-            raise ValueError("%s re-derived as %s and the characterisation says %s" % (what, coefficient_text(derived), coefficient_text(entry["value"])))
-        return coefficient_text(derived)
-
     fit_cells = {}
     for obj in ("arena", "stack"):
         cells = [c for c in caps if c["kv"].get("campaign") == DATA_CAMPAIGN and c["kv"].get("experiment") == "cell"
                  and bank_class(c["kv"].get("arena_region"), c["kv"].get("stack_region"), c["kv"].get("aggressor_region")) == obj + " only"]
         cells.sort(key=lambda c: c["dir"])
         fit_cells[obj] = cells
-        ks = [campaign_report.coefficient(c)[0] for c in cells]
-        unfit = ", ".join(c["dir"] for c, k in zip(cells, ks) if k is None)
-
-        # a cell with no point below the fit ceiling has no slope, and a mean over the others is not the mean the characterisation took, so each macro built on the slopes becomes a gap naming that cell.
-        def slopes(ks=ks, unfit=unfit):
-            if unfit:
-                raise ValueError("%s has no point below the fit ceiling" % unfit)
-            return ks
         names = ", ".join(c["dir"] for c in cells) or "none found"
         source = "measured, %s, image %s, captures %s" % (DATA_CAMPAIGN, campaigns.get(DATA_CAMPAIGN, {}).get("image_sha256", "unknown")[:8], names)
-        title = spell(obj)
-        attempt("lxCoef%sData" % title, source, lambda obj=obj, slopes=slopes: checked(char_value(obj, "gpdma1", "data"), sum(slopes()) / len(slopes()), "the %s data coefficient" % obj))
-        attempt("lxCells%sData" % title, source, lambda ks=ks: "%d" % len(ks) if ks else gap("no %s cell" % DATA_CAMPAIGN))
-        attempt("lxArenaSpreadLow" if obj == "arena" else "lxStackSpreadLow", source, lambda slopes=slopes: coefficient_text(min(slopes())))
-        attempt("lxArenaSpreadHigh" if obj == "arena" else "lxStackSpreadHigh", source, lambda slopes=slopes: coefficient_text(max(slopes())))
+        attempt("lxCells%sData" % spell(obj), source, lambda cells=cells: "%d" % len(cells) if cells else gap("no %s cell" % DATA_CAMPAIGN))
+
+    # the four ranges, re-derived from bench/sweeps/cells.tsv by the script that filed them, so that a range edited by hand in the characterisation shows here as a gap naming both values.
+    inputs.note(coefficient_ranges.CELLS)
+    derived = dict(((c["object"], c["endpoint"], c["region"]), c) for c in coefficient_ranges.derive(coefficient_ranges.cells()))
+
+    def ranged(key, end):
+        want, entry = derived[key], char_value(key[0], "gpdma1", key[1], key[2])
+        if end not in entry or coefficient_text(entry[end]) != coefficient_text(want[end]):
+            raise ValueError("the %s x gpdma1 %s %s re-derived as %s and the characterisation says %s" % (key[0], key[1], end, coefficient_text(want[end]), coefficient_text(entry[end]) if end in entry else "nothing"))
+        return coefficient_text(want[end])
+    for key in (("arena", "data", None), ("stack", "data", None), ("arena", "descriptors", "sram3"), ("stack", "descriptors", "sram3")):
+        c = derived[key]
+        source = "measured, %s, %s, image %s, captures %s" % (inputs.name(coefficient_ranges.CELLS), c["campaign"], c["image_sha256"][:8], ", ".join(c["captures"]))
+        name = "lxCoef%s%s" % (spell(key[0]), "Data" if key[1] == "data" else "Desc" + spell(key[2], upper=True))
+        attempt(name + "Low", source, lambda key=key: ranged(key, "minimum"))
+        attempt(name + "High", source, lambda key=key: ranged(key, "maximum"))
+    rates = sorted({rate for c in derived.values() for rate in c["rates"]})
+    m("lxRangeRateLow", thin(rates[0]), "measured, %s, requested transactions per second of the slowest point any range uses" % inputs.name(coefficient_ranges.CELLS))
+    m("lxRangeRateHigh", thin(rates[-1]), "measured, %s, requested transactions per second of the fastest point any range uses" % inputs.name(coefficient_ranges.CELLS))
 
     # the descriptor table of the closing campaign
     descriptor = dict((name, cell) for name, cell in campaign_report.descriptor_cells(caps).items() if cell["campaign"] == DESCRIPTOR_CAMPAIGN)
@@ -478,16 +481,11 @@ def generate(root, audit_path, captures_dir, out):
         return cell["coefficient"], cell["dir"]
 
     image_closing = campaigns.get(DESCRIPTOR_CAMPAIGN, {}).get("image_sha256", "unknown")[:8]
-    for macro, place, entry in (("lxCoefStackDescSRAMThree", ("sram1", "sram3", "sram3"), ("stack", "gpdma1", "descriptors", "sram3")),
-                                ("lxDescArenaAlone", ("sram1", "sram3", "sram1"), None),
-                                ("lxDescArenaStack", ("sram1", "sram1", "sram1"), None)):
+    for macro, place in (("lxDescArenaAlone", ("sram1", "sram3", "sram1")),
+                         ("lxDescArenaStack", ("sram1", "sram1", "sram1"))):
         cell = by_place.get(place)
         source = "measured, %s, image %s, captures %s" % (DESCRIPTOR_CAMPAIGN, image_closing, cell["dir"] if cell else "none found")
-
-        def value(place=place, entry=entry):
-            k, _ = descriptor_value(*place)
-            return checked(char_value(*entry), k, "the stack descriptor coefficient") if entry else coefficient_text(k)
-        attempt(macro, source, value)
+        attempt(macro, source, lambda place=place: coefficient_text(descriptor_value(*place)[0]))
 
     # quiet charges, as the characterisation records them
     for region in ("sram1", "sram2", "sram3"):

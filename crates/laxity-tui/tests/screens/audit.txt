@@ -4,7 +4,7 @@
 ┌ objects, largest first ──────────────────────────────────────────────────────────────────────────────────────────────┐
 │> stack                 4096 B  chosen at run time                                                                    │
 │  arena                 2944 B  chosen at run time                                                                    │
-│                                                                                                                      │
+│  runtime.state           88 B  sram3                                                                                 │
 │                                                                                                                      │
 │                                                                                                                      │
 │                                                                                                                      │
@@ -21,7 +21,7 @@
 ┌ placed at run time, so priced per region, p for provenance ──────────────────────────────────────────────────────────┐
 │  sram1    no requester in this region, nothing to load, quiet +0 cyc, measured, this platform                        │
 │  sram2    no requester in this region, nothing to load, quiet +2 cyc, measured, this platform                        │
-│  sram3    +3229 cyc, 2 of 3 endpoints priced, quiet +31 cyc, measured, this platform                                 │
+│  sram3    +2870..+4177 cyc, 2 of 3 endpoints priced, quiet +31 cyc, measured, this platform                          │
 │  sram4    no requester in this region, nothing to load, quiet unknown, no charge for inference in this region        │
 │                                                                                                                      │
 │                                                                                                                      │
@@ -36,5 +36,5 @@
 │                                                                                                                      │
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
 ┌ cost ────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
-│no total, since 2 objects are placed at run time and priced per region                                                │
+│total at least +0 cyc, 1 overlap unmeasured, so no upper bound, and 2 objects are placed at run time and not in it    │
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘

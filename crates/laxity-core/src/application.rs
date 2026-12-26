@@ -341,9 +341,9 @@ mod tests {
             document.workload["inference"].deadline_cycles,
             Some(5_046_524)
         );
-        // only one of the four workload names the objects use declares a window.
+        // only one of the three workload names the objects use declares a window.
         assert_eq!(document.workload.len(), 1);
-        assert_eq!(document.objects_of("inference").len(), 2);
+        assert_eq!(document.objects_of("inference").len(), 3);
         assert_eq!(
             document
                 .object_named("laxity.desc")
@@ -378,7 +378,7 @@ mod tests {
             ["laxity_arena_s1", "laxity_arena_span"]
         );
         // a symbols list is the whole object and replaces the single name rather than adding to it.
-        let state = document.object_named("runtime.state").unwrap();
+        let state = document.object_named("inference.runtime.state").unwrap();
         assert_eq!(state.symbol_names().len(), 4);
     }
 

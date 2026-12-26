@@ -303,7 +303,7 @@ impl Prepared<'_> {
         }
         let regions = &self.profile.regions;
         let mut unscalable = false;
-        for id in occupied_regions(&self.audit.placements, regions) {
+        for id in occupied_regions(&self.audit.quiet_placements, regions) {
             match self
                 .characterisation
                 .quiet_charge(&region_label(regions, id), &declared.workload.name)
@@ -724,7 +724,7 @@ fn cost(out: &mut String, prepared: &Prepared, explain: bool) {
     line!(out);
     line!(
         out,
-        "  {:<28} {:<7} {:<14} {:>8} {:>14}",
+        "  {:<34} {:<7} {:<14} {:>8} {:>14}",
         "overlap",
         "region",
         "coefficient",
@@ -742,8 +742,8 @@ fn cost(out: &mut String, prepared: &Prepared, explain: bool) {
             Basis::Measured { value } => {
                 line!(
                     out,
-                    "  {:<28} {:<7} {:<14} {:>8} {:>14}",
-                    truncate(&label, 28),
+                    "  {:<34} {:<7} {:<14} {:>8} {:>14}",
+                    truncate(&label, 34),
                     region,
                     format!("{value:.*}/xact", COEFFICIENT_DIGITS),
                     xacts,
@@ -758,8 +758,8 @@ fn cost(out: &mut String, prepared: &Prepared, explain: bool) {
             } => {
                 line!(
                     out,
-                    "  {:<28} {:<7} {:<14} {:>8} {:>14}",
-                    truncate(&label, 28),
+                    "  {:<34} {:<7} {:<14} {:>8} {:>14}",
+                    truncate(&label, 34),
                     region,
                     format!(
                         "{minimum:.*} .. {maximum:.*}",
@@ -781,8 +781,8 @@ fn cost(out: &mut String, prepared: &Prepared, explain: bool) {
             Basis::Bounded { minimum, maximum } => {
                 line!(
                     out,
-                    "  {:<28} {:<7} {:<14} {:>8} {:>14}",
-                    truncate(&label, 28),
+                    "  {:<34} {:<7} {:<14} {:>8} {:>14}",
+                    truncate(&label, 34),
                     region,
                     format!("0 .. {maximum:.*}", COEFFICIENT_DIGITS),
                     xacts,
@@ -806,8 +806,8 @@ fn cost(out: &mut String, prepared: &Prepared, explain: bool) {
             } => {
                 line!(
                     out,
-                    "  {:<28} {:<7} {:<14} {:>8} {:>14}",
-                    truncate(&label, 28),
+                    "  {:<34} {:<7} {:<14} {:>8} {:>14}",
+                    truncate(&label, 34),
                     region,
                     format!(
                         "{minimum:.*} .. {maximum:.*}",
@@ -834,8 +834,8 @@ fn cost(out: &mut String, prepared: &Prepared, explain: bool) {
             Basis::Unmeasured { remediation } => {
                 line!(
                     out,
-                    "  {:<28} {:<7} {:<14} {:>8} {:>14}",
-                    truncate(&label, 28),
+                    "  {:<34} {:<7} {:<14} {:>8} {:>14}",
+                    truncate(&label, 34),
                     region,
                     "unknown",
                     xacts,
@@ -918,8 +918,8 @@ fn cost(out: &mut String, prepared: &Prepared, explain: bool) {
         );
         line!(
             out,
-            "         upper bound can be formed, because {unpriced} overlap{} carries no",
-            if unpriced == 1 { "" } else { "s" }
+            "         upper bound can be formed, because {unpriced} overlap{} no",
+            if unpriced == 1 { " carries" } else { "s carry" }
         );
         line!(out, "         number at all");
     }
@@ -998,7 +998,7 @@ fn quiet_charge(
     // every region the placement occupies is listed, with its charge or with the reason there is none, rather than the section stopping at the first region nobody measured.
     let mut quiet_total = 0.0;
     let mut uncounted = Vec::new();
-    for id in occupied_regions(&report.placements, &profile.regions) {
+    for id in occupied_regions(&report.quiet_placements, &profile.regions) {
         let name = region_label(&profile.regions, id);
         match characterisation.quiet_charge(&name, &work.name) {
             Some(entry) => {

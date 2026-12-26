@@ -117,50 +117,92 @@ captures = [
   "20260926T230950Z-df-gate-close-3",
 ]
 
-# the six cells that had the aggressor in the stack's region with the arena elsewhere, measured with the descriptor page in SRAM4 where no victim object sits, so the data term stands on its own rather than carrying a descriptor term in half the cells.
-# the six read 0.1068 and 0.1047 for SRAM1, 0.1067 and 0.1067 for SRAM2, and 0.1044 and 0.1056 for SRAM3, a spread of 0.1044 to 0.1068, and their mean is the value below.
-# they are replicates of one measurement rather than configurations that could not be separated, which is why this is a point estimate and not a range, and why it carries no region key.
-# the limit: a region dependent term below about 0.001 cannot be resolved here, because the gate drifted by that order across the run, at 0.0000, 0.0004 and 0.0006 for its three cells between the opening capture and the closing one.
+[[campaign]]
+name = "paired-2026-09-19"
+note = "self-docs/PAIRED-2026-09-19.md"
+image_sha256 = "85945acbe7e42da8e84c43b789001108477d2c6126ab5a89ec304e42282395d4"
+date = "2026-09-19"
+captures = [
+  "20260919T140217Z-stress-pr-b1-placed-on",
+  "20260919T140840Z-stress-pr-b2-placed-on",
+  "20260919T141503Z-stress-pr-b3-placed-on",
+  "20260919T142126Z-stress-pr-b4-placed-on",
+]
+
+# every range below is derived by bench/sweeps/coefficient_ranges.py from bench/sweeps/cells.tsv, and tools/host-tests/test_coefficient_ranges.py fails when a range here is not the derived one or when a recorded point costs more than the high end. the cost of one point is its median delta divided by the aggressor transactions in its window, the window being the median with the aggressor off, and a range is the smallest and the largest of those, rounded outwards to three decimals.
+# the limit of every range: each capture is a bandwidth sweep from 3.2 to 51.2 million transactions per second, and no inference capture in these campaigns was taken below 3.2 million, so a range says nothing about a slower requester.
+
+# the six cells of the descriptor free round that had the aggressor in the stack's region with the arena elsewhere, measured with the descriptor page in SRAM4 where no victim object sits, so the data term stands on its own. the 30 points read 0.099 to 0.141.
+# the stack's cost per transaction moves with the rate, from about 0.14 at 3.2 million to 0.10 at 25.6 million and 0.11 at 51.2 million, so no single number describes it. the 0.106 filed here before was the ratio at the 12.8 million point alone, where the six cells read 0.1044 to 0.1068, and not the mean of six slopes, which is 0.111.
 [[coefficient]]
 object = "stack"
 requester = "gpdma1"
 endpoint = "data"
-basis = "measured"
-value = 0.106
+basis = "mean"
+minimum = 0.099
+maximum = 0.141
+cells = 30
 campaign = "descriptor-free-2026-09-26"
 
-# the six cells that had the aggressor in the arena's region with the stack elsewhere, measured with the descriptor page in SRAM4 where no victim object sits, so the data term stands on its own rather than carrying a descriptor term in half the cells.
-# the six read 0.1465 and 0.1462 for SRAM1, 0.1455 and 0.1455 for SRAM2, and 0.1461 and 0.1463 for SRAM3, a spread of 0.1455 to 0.1465, and their mean is the value below.
-# they are replicates of one measurement rather than configurations that could not be separated, which is why this is a point estimate and not a range, and why it carries no region key.
-# the limit: a region dependent term below about 0.001 cannot be resolved here, because the gate drifted by that order across the run, at 0.0000, 0.0004 and 0.0006 for its three cells between the opening capture and the closing one.
+# the six cells of the same round that had the aggressor in the arena's region with the stack elsewhere, with the page in SRAM4 as above. the 30 points read 0.145 to 0.154, highest at 3.2 and 6.4 million.
+# the 0.146 filed here before was the ratio at the 12.8 million point alone, where the six cells read 0.1455 to 0.1465, and not the mean of six slopes, which is 0.147.
 [[coefficient]]
 object = "arena"
 requester = "gpdma1"
 endpoint = "data"
-basis = "measured"
-value = 0.146
+basis = "mean"
+minimum = 0.145
+maximum = 0.154
+cells = 30
 campaign = "descriptor-free-2026-09-26"
 
-# the cell of the eight cell descriptor table with the descriptor page in SRAM3 and the stack in SRAM3, which is this overlap's configuration.
-# the conditions of that table: the arena in SRAM1 and the aggressor's data in SRAM2 in all eight cells, so the cost is the page being fetched into a region the victim uses rather than the aggressor's data traffic.
-# no cell of the same table isolates the stack in SRAM1: with the page there it reads 0.021 with only the arena beside it and 0.026 with the arena and the stack both beside it, so this number belongs to SRAM3 and says so.
+# the four cells of the arena or stack round with the descriptor page and the arena in SRAM3, the stack and the aggressor's data outside SRAM3 and the aggressor in neither object's bank, so the page beside the arena is the only overlap. that round keeps the page in SRAM3 throughout, which the status line records as desc=3. the 20 points read 0.019 to 0.023 on image 1d8018d5, which is not the image of the data rows.
+# this overlap was measured in that round and never filed, so until now the audit could not price the arena in SRAM3.
+[[coefficient]]
+object = "arena"
+requester = "gpdma1"
+endpoint = "descriptors"
+region = "sram3"
+basis = "mean"
+minimum = 0.019
+maximum = 0.023
+cells = 20
+campaign = "arena-or-stack-2026-09-16"
+
+# the same selection with the arena and the stack swapped: the page and the stack in SRAM3, the arena and the aggressor's data outside it and apart. the 20 points read 0.013 to 0.022, and the low end is the 51.2 million point, where all four cells read 0.0135 to 0.0138 against about 0.019 at 12.8 million.
+# the 0.020 filed here before was one cell of the closing round. this row belongs to SRAM3, because no cell of either round isolates the stack with the page in another region.
 [[coefficient]]
 object = "stack"
 requester = "gpdma1"
 endpoint = "descriptors"
 region = "sram3"
-basis = "measured"
-value = 0.020
-campaign = "closing-2026-09-19"
+basis = "mean"
+minimum = 0.013
+maximum = 0.022
+cells = 20
+campaign = "arena-or-stack-2026-09-16"
 
-# an upper bound and not a point estimate. the note bounds the 88 bytes at 0.001 and says they were never isolated, because moving them needs a section attribute or a linker change rather than a run time knob.
+# a bound and not a point estimate, because the 88 bytes were never moved and so never isolated: moving them needs a section attribute or a linker change rather than a run time knob.
+# the four placed-on cells of the paired round put the arena and the stack in SRAM1 and the aggressor's data in SRAM3, beside these bytes. the 20 points read 0.0015 to 0.0072, and the bound is the largest rounded up. the descriptor page was in SRAM3 too in all four, so the bound carries the descriptor term below as well and over-prices the data term alone.
+# the 0.001 filed here before came from a cell where only the descriptor page shared the bank, which made it a descriptor bound filed under the data endpoint.
 [[coefficient]]
 object = "runtime.state"
 requester = "gpdma1"
 endpoint = "data"
 basis = "bounded"
 minimum = 0.0
-maximum = 0.001
+maximum = 0.008
+campaign = "paired-2026-09-19"
+
+# the closing round's cell with the arena and the stack in SRAM1, the aggressor's data in SRAM2 and the page in SRAM3, so the page is the only traffic beside these bytes. its 5 points read 0.0002 to 0.0015, and the bound is the largest rounded up.
+[[coefficient]]
+object = "runtime.state"
+requester = "gpdma1"
+endpoint = "descriptors"
+region = "sram3"
+basis = "bounded"
+minimum = 0.0
+maximum = 0.002
 campaign = "closing-2026-09-19"
 
 # no capture has the radio associated, so there is nothing to attribute and no campaign.
@@ -212,4 +254,4 @@ text = [
 
 [[unknown]]
 label = "runtime.state"
-text = "88 B, immovable, and the bound above is the note's"
+text = "88 B, immovable, so its two rows above are bounds"

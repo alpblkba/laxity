@@ -1,5 +1,5 @@
 Output build/tapes/laxity-audit.gif
-Set Height 1480
+Set Height 1980
 Source docs/tapes/common.tape
 
 Type "laxity audit"

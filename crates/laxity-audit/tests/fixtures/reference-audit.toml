@@ -30,6 +30,51 @@ regions = ["sram3"]
 size_bytes = 4096
 size_from = "declared"
 
+[[object]]
+name = "runtime.state"
+placed = "link"
+symbols = ["laxity_net_ctx", "laxity_out", "laxity_arena", "laxity_net"]
+regions = ["sram3"]
+size_bytes = 88
+size_from = "symbol"
+address = "0x20057000"
+
+[[term]]
+object = "runtime.state"
+requester = "gpdma1"
+endpoint = "data"
+region = "sram3"
+basis = "bounded"
+minimum = 0.0
+maximum = 0.008
+campaign = "paired-2026-09-19"
+image = "85945acbe7e42da8e84c43b789001108477d2c6126ab5a89ec304e42282395d4"
+priced = true
+cycles_low = 0
+cycles_high = 205
+
+[[term]]
+object = "runtime.state"
+requester = "gpdma1"
+endpoint = "descriptors"
+region = "sram3"
+basis = "bounded"
+minimum = 0.0
+maximum = 0.002
+campaign = "closing-2026-09-19"
+image = "e64f608343692b751681ef995b037fbb97be437929fff8412af0cf06a03cf9f4"
+priced = true
+cycles_low = 0
+cycles_high = 51
+
+[[term]]
+object = "runtime.state"
+requester = "emw3080"
+endpoint = "spi dma"
+region = "sram3"
+basis = "unmeasured"
+priced = false
+
 [[candidate]]
 object = "arena"
 region = "sram1"
@@ -57,9 +102,9 @@ object = "arena"
 region = "sram3"
 declared = true
 contention = "priced"
-contention_low = 3741
-unpriced = 2
-unpriced_overlaps = ["gpdma1.descriptors", "emw3080.spi dma"]
+contention_low = 4203
+unpriced = 1
+unpriced_overlaps = ["emw3080.spi dma"]
 quiet = "priced"
 quiet_cyc = 31
 quiet_campaign = "closing-2026-09-19"
@@ -100,7 +145,7 @@ object = "stack"
 region = "sram3"
 declared = true
 contention = "priced"
-contention_low = 3229
+contention_low = 2870
 unpriced = 1
 unpriced_overlaps = ["emw3080.spi dma"]
 quiet = "priced"
@@ -120,7 +165,11 @@ quiet = "unknown"
 kind = "table_not_checked_against_binary"
 
 [[diagnostic]]
-kind = "coefficient_for_another_workload"
+kind = "measured_on_another_image"
+object = "runtime.state"
+
+[[diagnostic]]
+kind = "measured_on_another_image"
 object = "runtime.state"
 
 [[diagnostic]]
@@ -132,6 +181,7 @@ kind = "measured_on_another_image"
 object = "stack"
 
 [total]
-state = "none"
-priced_terms = 0
-deadline_share_percent = 6.3
+state = "lower_bound"
+priced_terms = 2
+cycles_low = 0
+deadline_share_percent = 6.4

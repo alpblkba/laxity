@@ -64,8 +64,8 @@ step "the audit of laxity.toml" "exit 0" 0 "" part \
 # the stack's sram3 candidate carries the emw3080 spi dma term, which is unmeasured, so no upper bound exists.
 step "the deadline check" "exit 4" 4 "" part \
     "$laxity audit --check-deadline"
-# --explain for this placement prices both objects in sram1 as "no requester in this region" from 0 priced terms and none unpriced, so the window of 320320 cycles plus +0 cycles is within the 5046524 cycle deadline, which is exit 0.
-step "the deadline check with both objects in sram1" "exit 0" 0 "" part \
+# with both objects in sram1 the inference state's 88 bytes still sit in sram3, where the data and descriptor terms price +256 cycles and the radio's receive buffer is unmeasured against them, so the reference has no upper bound here until that pair is measured.
+step "the deadline check with both objects in sram1" "exit 4 and the one unpriced overlap" 4 "1 overlap carries no number|+256 cyc of priced cost" part \
     "$laxity audit --place arena=sram1 --place stack=sram1 --check-deadline"
 step "the audit as TOML, read by the repository's own parser" "exit 0" 0 "" part \
     "$laxity audit --format toml | python3 -c 'import sys; sys.path.insert(0, \"tools\"); import laxity_toml; laxity_toml.loads(sys.stdin.read())'"

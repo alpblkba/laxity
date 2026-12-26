@@ -265,7 +265,7 @@ fn a_symbol_declared_a_reservation_is_the_container_and_not_the_object() {
     assert!(text.contains("placed at run time, so not in the total"));
     assert!(text.contains("the declaration says the object is 2944 B"));
     assert!(
-        text.contains("arena x gpdma1.data, measured, descriptor-free-2026-09-26, image 653627b4, and not in the total above")
+        text.contains("arena x gpdma1.data, a mean over 30 configurations, descriptor-free-2026-09-26, image 653627b4, not a measurement of one, and not in the total above")
     );
     let cost = text.split("\ncost\n").nth(1).unwrap();
     assert!(
@@ -1054,7 +1054,7 @@ fn a_runtime_placed_coefficient_prints_its_own_basis() {
         "{text}"
     );
     assert!(text
-        .contains("    stack x gpdma1.data, measured, descriptor-free-2026-09-26, image 653627b4, and not in the total above"));
+        .contains("    stack x gpdma1.data, a mean over 30 configurations, descriptor-free-2026-09-26, image 653627b4, not a measurement of one, and not in the total above"));
     assert!(!text.contains("emw3080.spi dma, measured"));
 }
 
@@ -1086,7 +1086,7 @@ fn a_row_priced_from_another_image_names_both_images() {
         under,
         [
             "      image 653627b4, not this binary, which is 0b78c30a",
-            "      image e64f6083, not this binary, which is 0b78c30a",
+            "      image 1d8018d5, not this binary, which is 0b78c30a",
         ],
         "{text}"
     );
@@ -1097,7 +1097,7 @@ fn a_row_priced_from_another_image_names_both_images() {
     };
     assert!(
         text.contains(
-            "    measured, descriptor-free-2026-09-26, image 653627b4, this binary not known to be it"
+            "    a mean over 30 configurations, descriptor-free-2026-09-26, image 653627b4, this binary not known to be it"
         ),
         "{text}"
     );
@@ -1277,13 +1277,13 @@ fn placing_the_arena_in_sram3_puts_its_row_into_the_total() {
         .split("\nwhat if\n")
         .nth(1)
         .expect("no what if section");
-    // SRAM3 also holds the descriptors and the receive buffer the radio's DMA writes, and nobody has measured the arena against either.
+    // SRAM3 also holds the descriptor page, which the arena-or-stack round measured against the arena, and the receive buffer the radio's DMA writes, which nobody has measured the arena against.
     assert!(
-        flat(what_if).contains("arena sram3 +3741 cyc, 2 unpriced"),
+        flat(what_if).contains("arena sram3 +4203 cyc, 1 unpriced"),
         "{what_if}"
     );
     assert!(
-        flat(what_if).contains("total at least +3741 cyc, from 1 priced term"),
+        flat(what_if).contains("total at least +4203 cyc, from 4 priced terms"),
         "{what_if}"
     );
     assert!(
@@ -1307,7 +1307,7 @@ fn placing_the_arena_in_sram3_puts_its_row_into_the_total() {
     assert_eq!(chosen, [("arena", "sram3")]);
     let total = &document["total"];
     assert_eq!(total["state"].as_str(), Some("lower_bound"));
-    assert_eq!(total["cycles_low"].as_integer(), Some(3741));
+    assert_eq!(total["cycles_low"].as_integer(), Some(4203));
     assert!(total.get("cycles_high").is_none(), "{total}");
 }
 
@@ -1354,7 +1354,7 @@ fn a_region_outside_the_declared_candidates_is_priced_and_marked() {
         "{what_if}"
     );
     assert!(
-        flat(what_if).contains("total +0 cyc, from 0 priced terms"),
+        flat(what_if).contains("total at least +0 cyc, from 2 priced terms"),
         "{what_if}"
     );
 }
@@ -1435,8 +1435,8 @@ fn an_object_missing_from_one_side_reports_which_side() {
     assert_eq!(kinds, [("stack".to_string(), DriftKind::AbsentHere)]);
 }
 
-/// the product of the printed coefficient, rate and window, summed over the terms of one explanation line.
-fn product_of(line: &str) -> f64 {
+/// the product of the printed coefficient, rate and window, summed over the terms of one explanation line, taking the high end of a coefficient printed as a range when `high` is set and its low end otherwise.
+fn product_of(line: &str, high: bool) -> f64 {
     let (left, _) = line.split_once(" = ").unwrap();
     left.split(" + ")
         .map(|term| {
@@ -1448,7 +1448,13 @@ fn product_of(line: &str) -> f64 {
                     .unwrap_or_else(|| panic!("no {unit} in {term}"));
                 words[at - 1].parse().unwrap()
             };
-            before("cyc/xact") * before("xact/s") * before("s")
+            let at = words.iter().position(|word| *word == "cyc/xact").unwrap();
+            let coefficient = if !high && at >= 2 && words[at - 2] == ".." {
+                words[at - 3].parse().unwrap()
+            } else {
+                before("cyc/xact")
+            };
+            coefficient * before("xact/s") * before("s")
         })
         .sum()
 }
@@ -1465,40 +1471,125 @@ fn each_explanation_multiplies_out_to_the_cycles_on_its_row() {
         .enumerate()
         .filter(|(_, line)| line.contains(" cyc/xact ("))
     {
-        let printed = line.rsplit_once(" = ").unwrap().1;
-        let cycles: f64 = printed.split_whitespace().next().unwrap().parse().unwrap();
-        assert!((product_of(line) - cycles).abs() <= 0.5, "{line}");
+        let printed: Vec<&str> = line
+            .rsplit_once(" = ")
+            .unwrap()
+            .1
+            .split_whitespace()
+            .collect();
+        let cycles: f64 = printed[0].parse().unwrap();
+        // a total printed as a range is low .. high, and each end has to multiply out from the matching end of every coefficient.
+        let high: f64 = match printed[1] {
+            ".." => printed[2].parse().unwrap(),
+            _ => cycles,
+        };
+        assert!((product_of(line, false) - cycles).abs() <= 0.5, "{line}");
+        assert!((product_of(line, true) - high).abs() <= 0.5, "{line}");
+        // a candidate row prints its low end and sits right above, and a cost section row prints both ends and has its basis line between.
+        let row = &lines[index.saturating_sub(2)..index];
         assert!(
-            lines[index - 1].contains(&format!("{cycles:+} cyc")),
-            "{} then {line}",
-            lines[index - 1]
+            row.iter()
+                .any(|above| above.contains(&format!("{cycles:+} cyc"))
+                    || above.contains(&format!("{cycles:+} .. {high:+}"))),
+            "{row:?} then {line}"
         );
         checked += 1;
     }
-    assert_eq!(checked, 2, "{text}");
+    // the arena's and the stack's SRAM3 candidates, and the inference state's data and descriptor rows in the cost section.
+    assert_eq!(checked, 4, "{text}");
 }
 
+/// the stack declared at link time in SRAM3 puts two radio overlaps into the cost section, the stack's and the inference state's, and the sentence counting them agrees with its number.
+#[test]
+fn the_cost_section_counts_two_unpriced_overlaps_in_the_plural() {
+    let reference = Reference::new();
+    let config = edited_copy(
+        "plural",
+        &root().join("laxity.toml"),
+        "movable = true\nregions = [\"sram1\", \"sram2\", \"sram3\"]\nnote",
+        "region = \"sram3\"\nnote",
+    );
+    let prepared = reference
+        .prepare_from(&reference.table, config.to_str().unwrap(), &[], None)
+        .unwrap();
+    let cost = text(&prepared, false);
+    let cost = flat(cost.split("\ncost\n").nth(1).unwrap());
+    assert!(
+        cost.contains("because 2 overlaps carry no number at all"),
+        "{cost}"
+    );
+}
+
+/// the 88 bytes of inference state are linked into SRAM3 and no console key moves them, so an audit of inference prices them against the aggressor data there whichever regions the arena and the stack take.
+#[test]
+fn the_reference_audit_prices_the_inference_state_in_its_total() {
+    let reference = Reference::new();
+    let prepared = reference
+        .prepare(&[("arena", "sram1"), ("stack", "sram1")], None)
+        .unwrap();
+    let document: toml::Value = toml::from_str(&reference.toml(&prepared)).unwrap();
+    let terms = document.get("term").and_then(|terms| terms.as_array());
+    let state = terms
+        .into_iter()
+        .flatten()
+        .find(|term| {
+            term["object"].as_str() == Some("runtime.state")
+                && term["requester"].as_str() == Some("gpdma1")
+                && term["endpoint"].as_str() == Some("data")
+        })
+        .unwrap_or_else(|| panic!("no runtime.state x gpdma1.data term in {document}"));
+    assert_eq!(state["region"].as_str(), Some("sram3"), "{state}");
+    assert_eq!(state["priced"].as_bool(), Some(true), "{state}");
+    assert!(
+        state["cycles_high"].as_integer().unwrap_or(0) > 0,
+        "{state}"
+    );
+}
+
+/// the quiet charges were measured by moving the arena and the stack with the 88 bytes in SRAM3 in all nine cells, and the cell with both in SRAM1 is the one that reads 0. an audit that charges SRAM3 for the bytes that never moved counts them twice.
+#[test]
+fn the_immovable_inference_state_adds_no_quiet_charge() {
+    let reference = Reference::new();
+    let prepared = reference
+        .prepare(&[("arena", "sram1"), ("stack", "sram1")], None)
+        .unwrap();
+    let whole = text(&prepared, false);
+    let quiet = flat(whole.split("\nquiet charge\n").nth(1).unwrap());
+    assert!(quiet.contains("total +0 cyc"), "{quiet}");
+    assert!(!quiet.contains("sram3"), "{quiet}");
+}
+
+/// the reference has no placement within its deadline while the radio's receive buffer shares SRAM3 with the inference state unmeasured, so a pass comes from a copy of the configuration without the radio.
 #[test]
 fn a_placement_within_the_deadline_passes() {
     let reference = Reference::new();
-    let (line, code) = verdict(
-        &reference
-            .prepare(&[("arena", "sram1"), ("stack", "sram1")], None)
-            .unwrap(),
-    )
-    .unwrap();
+    let config = edited_copy(
+        "no-radio",
+        &root().join("laxity.toml"),
+        "[[requester]]\nname = \"emw3080\"\nendpoint = \"spi dma\"\nobject = \"wifi.packet_pool\"\n",
+        "",
+    );
+    let prepared = reference
+        .prepare_from(
+            &reference.table,
+            config.to_str().unwrap(),
+            &[("arena", "sram1"), ("stack", "sram1")],
+            None,
+        )
+        .unwrap();
+    let (line, code) = verdict(&prepared).unwrap();
     assert_eq!(code, 0, "{line}");
     assert!(
         line.starts_with(
-            "deadline within, 320320 cyc of window and +0 cyc of priced cost against 5046524 cyc"
+            "deadline within, 320320 cyc of window and +256 cyc of priced cost against 5046524 cyc"
         ),
         "{line}"
     );
 }
 
-/// this placement used to pass, since the arena was priced against the one endpoint somebody had measured and the other two in SRAM3 went unmentioned.
+/// this placement used to pass, since the arena was priced against the one endpoint somebody had filed and the other two in SRAM3 went unmentioned. the descriptor page now has a number, and the radio's receive buffer still has none against the arena or against the inference state.
 #[test]
-fn an_arena_in_sram3_has_no_upper_bound_until_its_other_two_overlaps_are_measured() {
+fn an_arena_in_sram3_has_no_upper_bound_until_the_radio_is_measured() {
     let reference = Reference::new();
     let prepared = reference.prepare(&[("stack", "sram1")], None).unwrap();
     let (line, code) = verdict(&prepared).unwrap();
@@ -1512,12 +1603,11 @@ fn an_arena_in_sram3_has_no_upper_bound_until_its_other_two_overlaps_are_measure
         "{line}"
     );
     let text = flat(&text(&prepared, false));
-    for label in ["gpdma1.descriptors", "emw3080.spi dma"] {
-        assert!(
-            text.contains(&format!("{label} carries no number")),
-            "{text}"
-        );
-    }
+    assert!(text.contains("emw3080.spi dma carries no number"), "{text}");
+    assert!(
+        !text.contains("gpdma1.descriptors carries no number"),
+        "{text}"
+    );
 }
 
 /// an overlap nobody measured cannot bring a placement back under a deadline its priced part already misses, so the answer is over and not unknown.
@@ -1564,7 +1654,7 @@ fn a_deadline_shorter_than_the_window_and_its_cost_fails() {
     assert!(line.starts_with("deadline exceeded"), "{line}");
 }
 
-/// without a --place both objects are priced at their most expensive declared candidate, SRAM3, where the stack has one overlap with no number and the arena has two.
+/// without a --place both objects are priced at their most expensive declared candidate, SRAM3, where the radio's receive buffer meets the stack, the arena and the inference state with no number for any of them.
 #[test]
 fn the_reference_without_a_place_for_the_stack_has_no_upper_bound() {
     let reference = Reference::new();

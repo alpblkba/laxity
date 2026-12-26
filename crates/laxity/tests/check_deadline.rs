@@ -13,7 +13,7 @@ fn audit(args: &[&str]) -> Output {
         .expect("the laxity binary runs")
 }
 
-/// the stack's most expensive declared candidate carries an overlap with no number, so no upper bound exists and the verdict is the last line of the text.
+/// the most expensive declared candidate of either object carries an overlap with no number, so no upper bound exists and the verdict is the last line of the text.
 #[test]
 fn an_unpriced_overlap_exits_4_with_the_verdict_last() {
     let out = audit(&["--check-deadline"]);
@@ -29,6 +29,8 @@ fn a_placement_within_the_deadline_exits_0_and_keeps_the_toml_clean() {
     let out = audit(&[
         "--format",
         "toml",
+        "--place",
+        "arena=sram1",
         "--place",
         "stack=sram1",
         "--check-deadline",

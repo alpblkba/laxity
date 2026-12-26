@@ -4,7 +4,9 @@
 //!
 //! both configurations are carried here as complete text and neither is read from the laxity.toml at this repository's root. these tests assert what each state of symbol_kind produces, so a state read out of a file that anybody may edit is a test that changes its own subject. that the shipped file still parses is checked where it belongs, in the schema's own tests in crates/laxity-core/src/application.rs.
 
-use laxity_audit::render::{self as report, prepare, report, report_from, text, verdict, Prepared};
+use laxity_audit::render::{
+    self as report, prepare, report, report_from, text, verdict, Asked, Prepared,
+};
 use laxity_audit::report::Paths;
 use laxity_audit::{audit_from, DeclaredWorkload, DriftKind, Objects};
 use laxity_core::characterisation::Characterisation;
@@ -435,8 +437,7 @@ fn one(
     profile: &Profile,
     characterisation: &Characterisation,
 ) -> laxity_audit::Audit {
-    let declared =
-        DeclaredWorkload::load(config.to_str().unwrap(), "inference", profile, source).unwrap();
+    let declared = DeclaredWorkload::load(config.to_str().unwrap(), None, profile, source).unwrap();
     audit_from(source, profile, characterisation, &declared.workload, None).unwrap()
 }
 
@@ -775,7 +776,10 @@ fn the_deadline_block_carries_the_count_of_terms_the_percentage_cannot_show() {
     );
     // the count is read off the value rather than written in, so a change to the characterisation moves both together.
     assert!(
-        flat(&text).contains(&format!("from {} priced term", report.cost.terms.len())),
+        flat(&text).contains(&format!(
+            "from {} priced term",
+            report.cost.terms.len() - report.cost.unpriced()
+        )),
         "{text}"
     );
 
@@ -786,7 +790,7 @@ fn the_deadline_block_carries_the_count_of_terms_the_percentage_cannot_show() {
     assert!(flat(&text).contains("from 0 priced terms"), "{text}");
 }
 
-/// the candidate rows of one object's table, which are the lines after its region header that name a region, without the image lines under them.
+/// the candidate rows of one object's table, which are the lines after its region header that name a region, without the lines under them.
 fn candidate_rows(text: &str, object: &str) -> Vec<String> {
     let at = text
         .find(&format!("\n  {object}\n"))
@@ -798,8 +802,8 @@ fn candidate_rows(text: &str, object: &str) -> Vec<String> {
     after[header..]
         .lines()
         .skip(1)
-        // a row priced from another image carries the images on the lines under it, and those belong to the row rather than ending the table.
-        .take_while(|line| line.starts_with("    sram") || line.starts_with("      image "))
+        // a row priced from another image carries the images on the lines under it and the overlaps with no number after them, and those belong to the row rather than ending the table.
+        .take_while(|line| line.starts_with("    sram") || line.starts_with("      "))
         .filter(|line| line.starts_with("    sram"))
         .map(str::to_string)
         .collect()
@@ -955,13 +959,9 @@ fn the_deadline_line_carries_the_window_the_cost_and_the_deadline_in_cycles() {
     ))
     .unwrap();
     let config = write_temp("deadline", AS_RESERVATIONS);
-    let declared = DeclaredWorkload::load(
-        config.to_str().unwrap(),
-        "inference",
-        &profile,
-        Objects::Elf(&elf),
-    )
-    .unwrap();
+    let declared =
+        DeclaredWorkload::load(config.to_str().unwrap(), None, &profile, Objects::Elf(&elf))
+            .unwrap();
     let report = audit_from(
         Objects::Elf(&elf),
         &profile,
@@ -990,7 +990,8 @@ fn the_deadline_line_carries_the_window_the_cost_and_the_deadline_in_cycles() {
     assert!(flat(&text).contains(&wanted), "{wanted} is not in {text}");
     // the percentages and the term count stay, since the cycles are beside them and not instead of them.
     assert!(flat(&text).contains("% of the deadline consumed"), "{text}");
-    assert!(flat(&text).contains("from 3 priced terms"), "{text}");
+    // three overlaps and two numbers, since nobody has measured the stack against the radio.
+    assert!(flat(&text).contains("from 2 priced terms"), "{text}");
 }
 
 /// a declared extent the image does not carry resolved to nothing and fell through to the resolved symbol, so a declaration that cannot be honoured produced the same report as one that was never written.
@@ -1174,8 +1175,11 @@ impl Reference {
             &self.characterisation,
             Some(config),
             None,
-            &place,
-            against.map(Objects::Table),
+            Asked {
+                place,
+                against: against.map(Objects::Table),
+                ..Asked::default()
+            },
         )
     }
 
@@ -1273,9 +1277,17 @@ fn placing_the_arena_in_sram3_puts_its_row_into_the_total() {
         .split("\nwhat if\n")
         .nth(1)
         .expect("no what if section");
-    assert!(flat(what_if).contains("arena sram3 +3741 cyc"), "{what_if}");
+    // SRAM3 also holds the descriptors and the receive buffer the radio's DMA writes, and nobody has measured the arena against either.
     assert!(
-        flat(what_if).contains("total +3741 cyc, from 1 priced term"),
+        flat(what_if).contains("arena sram3 +3741 cyc, 2 unpriced"),
+        "{what_if}"
+    );
+    assert!(
+        flat(what_if).contains("total at least +3741 cyc, from 1 priced term"),
+        "{what_if}"
+    );
+    assert!(
+        flat(what_if).contains("no upper bound can be formed, because 2 overlaps carry no number"),
         "{what_if}"
     );
     let toml = reference.toml(&prepared);
@@ -1294,9 +1306,9 @@ fn placing_the_arena_in_sram3_puts_its_row_into_the_total() {
         .collect();
     assert_eq!(chosen, [("arena", "sram3")]);
     let total = &document["total"];
-    assert_eq!(total["state"].as_str(), Some("priced"));
+    assert_eq!(total["state"].as_str(), Some("lower_bound"));
     assert_eq!(total["cycles_low"].as_integer(), Some(3741));
-    assert_eq!(total["cycles_high"].as_integer(), Some(3741));
+    assert!(total.get("cycles_high").is_none(), "{total}");
 }
 
 #[test]
@@ -1469,13 +1481,65 @@ fn each_explanation_multiplies_out_to_the_cycles_on_its_row() {
 #[test]
 fn a_placement_within_the_deadline_passes() {
     let reference = Reference::new();
-    let (line, code) = verdict(&reference.prepare(&[("stack", "sram1")], None).unwrap()).unwrap();
+    let (line, code) = verdict(
+        &reference
+            .prepare(&[("arena", "sram1"), ("stack", "sram1")], None)
+            .unwrap(),
+    )
+    .unwrap();
     assert_eq!(code, 0, "{line}");
-    assert!(line.starts_with("deadline within, 320320 cyc of window and +3741 cyc of priced cost against 5046524 cyc"), "{line}");
+    assert!(
+        line.starts_with(
+            "deadline within, 320320 cyc of window and +0 cyc of priced cost against 5046524 cyc"
+        ),
+        "{line}"
+    );
+}
+
+/// this placement used to pass, since the arena was priced against the one endpoint somebody had measured and the other two in SRAM3 went unmentioned.
+#[test]
+fn an_arena_in_sram3_has_no_upper_bound_until_its_other_two_overlaps_are_measured() {
+    let reference = Reference::new();
+    let prepared = reference.prepare(&[("stack", "sram1")], None).unwrap();
+    let (line, code) = verdict(&prepared).unwrap();
+    assert_eq!(code, 4, "{line}");
+    assert!(
+        line.starts_with("deadline no upper bound, because 2 overlaps carry no number"),
+        "{line}"
+    );
     assert!(
         line.contains("arena at sram3 (its most expensive declared candidate)"),
         "{line}"
     );
+    let text = flat(&text(&prepared, false));
+    for label in ["gpdma1.descriptors", "emw3080.spi dma"] {
+        assert!(
+            text.contains(&format!("{label} carries no number")),
+            "{text}"
+        );
+    }
+}
+
+/// an overlap nobody measured cannot bring a placement back under a deadline its priced part already misses, so the answer is over and not unknown.
+#[test]
+fn a_priced_part_over_the_deadline_is_exceeded_whatever_else_is_unmeasured() {
+    let reference = Reference::new();
+    let config = edited_copy(
+        "priced-over",
+        Path::new(&reference.config),
+        "deadline_cycles = 5046524",
+        "deadline_cycles = 324000",
+    );
+    let prepared = reference
+        .prepare_from(
+            &reference.table,
+            config.to_str().unwrap(),
+            &[("arena", "sram3"), ("stack", "sram1")],
+            None,
+        )
+        .unwrap();
+    let (line, code) = verdict(&prepared).unwrap();
+    assert_eq!(code, 3, "{line}");
 }
 
 #[test]
@@ -1500,14 +1564,14 @@ fn a_deadline_shorter_than_the_window_and_its_cost_fails() {
     assert!(line.starts_with("deadline exceeded"), "{line}");
 }
 
-/// without a --place the stack is priced at its most expensive declared candidate, SRAM3, whose EMW3080 term carries no number.
+/// without a --place both objects are priced at their most expensive declared candidate, SRAM3, where the stack has one overlap with no number and the arena has two.
 #[test]
 fn the_reference_without_a_place_for_the_stack_has_no_upper_bound() {
     let reference = Reference::new();
     let (line, code) = verdict(&reference.prepare(&[], None).unwrap()).unwrap();
     assert_eq!(code, 4, "{line}");
     assert!(
-        line.starts_with("deadline no upper bound, because 1 overlap carries no number"),
+        line.starts_with("deadline no upper bound, because 3 overlaps carry no number"),
         "{line}"
     );
     assert!(

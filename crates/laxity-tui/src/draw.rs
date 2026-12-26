@@ -218,7 +218,8 @@ impl App {
 
         let selected = model.objects.get(self.selected_object);
         let mut lower: Vec<Line> = Vec::new();
-        let title = if self.audit_what_if {
+        let run_time = selected.is_some_and(|object| object.run_time);
+        let title = if self.audit_what_if || run_time {
             for line in model.what_if(self.selected_object) {
                 lower.push(Line::from(format!("  {:<8} {}", line.region, line.verdict)));
                 // the basis and the image sit behind the provenance key here for the reason they do in the overlaps pane: one row per region stays readable and the evidence is one keypress away.
@@ -231,7 +232,11 @@ impl App {
                     }
                 }
             }
-            " what if it were placed elsewhere, Tab to go back "
+            if run_time {
+                " placed at run time, so priced per region, p for provenance "
+            } else {
+                " what if it were placed elsewhere, Tab to go back "
+            }
         } else {
             match selected {
                 Some(object) if object.overlaps.is_empty() => lower.push(Line::from(
@@ -275,21 +280,8 @@ impl App {
             areas[2],
         );
 
-        let total = if model.unpriced == 0 {
-            format!(
-                "total {:+.0} cyc, every overlap carries a number",
-                model.total_low
-            )
-        } else {
-            format!(
-                "total at least {:+.0} cyc, {} overlap{} unmeasured, so no upper bound",
-                model.total_low,
-                model.unpriced,
-                if model.unpriced == 1 { "" } else { "s" }
-            )
-        };
         frame.render_widget(
-            Paragraph::new(total).block(Block::bordered().title(" cost ")),
+            Paragraph::new(model.total_text()).block(Block::bordered().title(" cost ")),
             areas[3],
         );
     }
@@ -1322,6 +1314,33 @@ mod tests {
         for region in ["sram1", "sram2", "sram3"] {
             assert!(screen.contains(region), "missing {region}");
         }
+    }
+
+    /// the reference places both of its objects at run time, and the screen used to answer that nothing competes with them and that the total was complete.
+    #[test]
+    fn a_run_time_object_shows_its_price_per_region_and_the_total_leaves_it_out() {
+        let mut app = audit_app();
+        let model = app.audit.as_mut().unwrap();
+        model.objects[0].run_time = true;
+        model.objects[0].overlaps.clear();
+        model.unpriced = 0;
+        model.total_low = 0.0;
+        let screen = audit_screen(&mut app);
+        assert!(screen.contains("placed at run time, so priced per region"));
+        assert!(screen.contains("+3741 cyc, 1 of 1 endpoint priced"));
+        assert!(!screen.contains("no requester touches a region this object is in"));
+        assert!(!screen.contains("every overlap carries a number"));
+        assert!(screen.contains("no total, since 1 object is placed at run time"));
+    }
+
+    #[test]
+    fn a_total_beside_a_run_time_object_says_what_it_leaves_out() {
+        let mut app = audit_app();
+        app.audit.as_mut().unwrap().objects[1].run_time = true;
+        assert_eq!(
+            app.audit.as_ref().unwrap().total_text(),
+            "total at least +6816 cyc, 1 overlap unmeasured, so no upper bound, and 1 object is placed at run time and not in it"
+        );
     }
 
     #[test]

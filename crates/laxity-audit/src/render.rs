@@ -7,7 +7,7 @@ use crate::{
     Condition, DeclaredWorkload, Diagnostic, Drift, Objects, Workload, NO_REQUESTER,
 };
 use laxity_core::characterisation::{Basis, Characterisation};
-use laxity_core::cost::Term;
+use laxity_core::cost::{Cost, Term};
 use laxity_core::placement::occupied_regions;
 use laxity_core::profile::Profile;
 use serde::Serialize;
@@ -62,8 +62,7 @@ pub fn report_from(
         characterisation,
         config,
         audited,
-        &[],
-        None,
+        Asked::default(),
     )
     .map(|prepared| text(&prepared, false))
 }
@@ -107,23 +106,42 @@ pub(crate) struct Sum {
     pub low: f64,
     pub high: f64,
     pub unpriced: usize,
-    pub terms: usize,
+    pub priced: usize,
 }
 
 impl Sum {
+    fn of(cost: &Cost) -> Sum {
+        Sum {
+            low: cost.low,
+            high: cost.high,
+            unpriced: cost.unpriced(),
+            priced: cost.terms.len() - cost.unpriced(),
+        }
+    }
+
     /// a row with no cost at all is one more piece without a number, except where nothing competes for the region and the cost is zero.
     fn add(&mut self, row: &Candidate) {
         match (&row.cost, contention_of(row)) {
             (Some(cost), _) => {
-                self.low += cost.low;
-                self.high += cost.high;
-                self.unpriced += cost.unpriced();
-                self.terms += cost.terms.len();
+                let row = Sum::of(cost);
+                self.low += row.low;
+                self.high += row.high;
+                self.unpriced += row.unpriced;
+                self.priced += row.priced;
             }
             (None, Contention::NoRequester) => {}
             (None, _) => self.unpriced += 1,
         }
     }
+}
+
+/// what the flags ask for on top of the files.
+#[derive(Default)]
+pub struct Asked<'a> {
+    /// the workload --workload names, or none for the only one declared.
+    pub workload: Option<&'a str>,
+    pub place: Vec<(String, String)>,
+    pub against: Option<Objects<'a>>,
 }
 
 /// the audit and everything the flags ask for on top of it.
@@ -133,13 +151,17 @@ pub fn prepare<'a>(
     characterisation: &'a Characterisation,
     config: Option<&'a str>,
     audited: Option<&str>,
-    place: &[(String, String)],
-    against: Option<Objects<'a>>,
+    asked: Asked<'a>,
 ) -> Result<Prepared<'a>, String> {
+    let Asked {
+        workload,
+        place,
+        against,
+    } = asked;
     // no laxity.toml means no declaration, so there is no workload to price and the report says what is missing rather than pricing a workload of its own.
     let declared = match config {
-        Some(path) => DeclaredWorkload::load(path, "inference", profile, source)?,
-        None => DeclaredWorkload::undeclared("inference"),
+        Some(path) => DeclaredWorkload::load(path, workload, profile, source)?,
+        None => DeclaredWorkload::undeclared("undeclared"),
     };
     let work = &declared.workload;
     let audit = audit_from(source, profile, characterisation, work, audited)?;
@@ -192,7 +214,7 @@ pub fn prepare<'a>(
         declared,
         audit,
         candidates: rows,
-        chosen: place.to_vec(),
+        chosen: place,
         drift,
     })
 }
@@ -213,13 +235,7 @@ impl Prepared<'_> {
 
     /// the priced placement: the overlaps of the objects placed at link time and the rows --place chose.
     pub(crate) fn total(&self) -> Sum {
-        let cost = &self.audit.cost;
-        let mut sum = Sum {
-            low: cost.low,
-            high: cost.high,
-            unpriced: cost.unpriced(),
-            terms: cost.terms.len(),
-        };
+        let mut sum = Sum::of(&self.audit.cost);
         for (object, region) in &self.chosen {
             if let Some(row) = self.row(object, region) {
                 sum.add(row);
@@ -335,13 +351,7 @@ pub fn verdict(prepared: &Prepared) -> Result<(String, u8), String> {
             work.name
         ));
     };
-    let cost = &prepared.audit.cost;
-    let mut sum = Sum {
-        low: cost.low,
-        high: cost.high,
-        unpriced: cost.unpriced(),
-        terms: cost.terms.len(),
-    };
+    let mut sum = Sum::of(&prepared.audit.cost);
     let mut placed = Vec::new();
     for object in &prepared.audit.runtime_placed {
         let chosen = prepared
@@ -373,19 +383,12 @@ pub fn verdict(prepared: &Prepared) -> Result<(String, u8), String> {
         }
     }
     let window = work.window_cycles;
-    let (state, code) = if sum.unpriced > 0 {
-        (
-            format!(
-                "no upper bound, because {} overlap{} no number",
-                sum.unpriced,
-                if sum.unpriced == 1 {
-                    " carries"
-                } else {
-                    "s carry"
-                }
-            ),
-            4,
-        )
+    let gaps = gaps(prepared, &sum);
+    // the priced part alone can already be over, and then nothing unpriced can bring it back under.
+    let (state, code) = if window as f64 + sum.low > deadline as f64 {
+        ("exceeded".to_string(), 3)
+    } else if !gaps.is_empty() {
+        (format!("no upper bound, because {}", gaps.join(" and ")), 4)
     } else if window as f64 + sum.high <= deadline as f64 {
         ("within".to_string(), 0)
     } else {
@@ -396,6 +399,61 @@ pub fn verdict(prepared: &Prepared) -> Result<(String, u8), String> {
         line.push_str(&format!(", with {}", placed.join(" and ")));
     }
     Ok((line, code))
+}
+
+/// everything the declaration names that this audit could not put a number on, since a deadline passes only on what was checked.
+fn gaps(prepared: &Prepared, sum: &Sum) -> Vec<String> {
+    let (audit, declared) = (&prepared.audit, &prepared.declared);
+    let mut out = Vec::new();
+    if sum.unpriced > 0 {
+        out.push(format!(
+            "{} overlap{} no number",
+            sum.unpriced,
+            if sum.unpriced == 1 {
+                " carries"
+            } else {
+                "s carry"
+            }
+        ));
+    }
+    // a coefficient does not name the workload it was measured on and a quiet charge does, so the charges are what says whose numbers these are until a coefficient can say it for itself.
+    let work = &declared.workload.name;
+    let quiet = &prepared.characterisation.quiet;
+    if sum.priced > 0 && !quiet.is_empty() && !quiet.iter().any(|entry| &entry.victim == work) {
+        out.push(format!(
+            "the priced coefficients were measured on {} and not on {work}",
+            quiet[0].victim
+        ));
+    }
+    if declared.workload.objects.is_empty() {
+        out.push(format!("no object is declared for {work}"));
+    }
+    for spec in &declared.workload.objects {
+        let whole = audit.placements.iter().any(|p| p.object.name == spec.name)
+            || audit.runtime_placed.iter().any(|o| o.name == spec.name);
+        // an object made of several symbols with one of them missing was only partly checked, while two names for one object are expected to resolve once.
+        let partly = !spec.aliases
+            && audit.diagnostics.iter().any(|found| {
+                found.kind == Condition::SymbolsPartlyFound
+                    && found.object.as_deref() == Some(spec.name.as_str())
+            });
+        if !whole {
+            out.push(format!("{} is not placed", spec.name));
+        } else if partly {
+            out.push(format!("{} is only partly placed", spec.name));
+        }
+    }
+    let left_out = declared.unresolved.len();
+    if left_out > 0 {
+        out.push(format!(
+            "{left_out} requester{} left out",
+            if left_out == 1 { " is" } else { "s are" }
+        ));
+    }
+    if declared.platform_mismatch.is_some() || audit.mismatch.is_some() {
+        out.push("the profile may be for another part".to_string());
+    }
+    out
 }
 
 /// the declared candidate that costs the most, where a row with no upper bound costs more than any row with one.
@@ -640,6 +698,12 @@ fn runtime_placed(out: &mut String, prepared: &Prepared, explain: bool) {
                         line!(out, "      {}", image_against(&image, audited));
                     }
                 }
+                // a count alone sends the reader to the characterisation to guess which overlap it was, so the row names them, and under --explain the arithmetic above already has.
+                if let (false, Some(priced)) = (explain, &candidate.cost) {
+                    for label in unpriced_labels(&priced.terms) {
+                        line!(out, "      {label} carries no number");
+                    }
+                }
             }
             // the legend sits under the table it explains and only when something is marked, because a mark with nothing to read it against is worse than no mark.
             if undeclared {
@@ -862,14 +926,20 @@ fn cost(out: &mut String, prepared: &Prepared, explain: bool) {
     if let Some(cycles) = deadline {
         // a percentage of a pass and a percentage of a deadline read completely differently, so both are printed and each says which it is.
         let consumed = 100.0 * (work.window_cycles as f64 + report.cost.high) / cycles as f64;
+        // a share computed from a cost with no upper bound is a floor, and so is one that leaves the run-time objects out, so the margin beside it is a ceiling and both say so.
+        let (least, most) = if unpriced > 0 || !report.runtime_placed.is_empty() {
+            ("at least ", "at most ")
+        } else {
+            ("", "")
+        };
         line!(
             out,
-            "         and {consumed:.*}% of the deadline consumed by the window plus",
+            "         and {least}{consumed:.*}% of the deadline consumed by the window plus",
             PERCENT_DIGITS
         );
         line!(
             out,
-            "         that cost, which leaves {:.*}% of it",
+            "         that cost, which leaves {most}{:.*}% of it",
             PERCENT_DIGITS,
             100.0 - consumed
         );
@@ -882,15 +952,11 @@ fn cost(out: &mut String, prepared: &Prepared, explain: bool) {
             cycles
         );
         // the count is what tells a reader how many overlaps went into that cost, since a cost of nothing and a cost nobody priced print the same way.
+        let priced = report.cost.terms.len() - unpriced;
         line!(
             out,
-            "         from {} priced term{}",
-            report.cost.terms.len(),
-            if report.cost.terms.len() == 1 {
-                ""
-            } else {
-                "s"
-            }
+            "         from {priced} priced term{}",
+            if priced == 1 { "" } else { "s" }
         );
     }
     // a characterisation assembled from several campaigns has no one image, and the count says how many the numbers above came from rather than the output picking one.
@@ -993,7 +1059,7 @@ fn quiet_charge(
     }
 }
 
-/// the coefficients that name an object this binary does not carry.
+/// the coefficients that name an object this binary does not carry or a requester nobody declares.
 fn unattached(out: &mut String, report: &Audit) {
     // an object another workload declares is not missing from the binary, so its coefficients are kept apart from the ones that name nothing.
     if !report.other_workload.is_empty() {
@@ -1006,7 +1072,7 @@ fn unattached(out: &mut String, report: &Audit) {
     }
     if !report.unattached.is_empty() {
         line!(out);
-        line!(out, "coefficients this binary carries no object for");
+        line!(out, "coefficients that attach to nothing here");
         line!(out);
         for line in &report.unattached {
             line!(out, "  {line}");
@@ -1058,8 +1124,8 @@ fn what_if(out: &mut String, prepared: &Prepared) {
     let sum = prepared.total();
     let terms = format!(
         "from {} priced term{}",
-        sum.terms,
-        if sum.terms == 1 { "" } else { "s" }
+        sum.priced,
+        if sum.priced == 1 { "" } else { "s" }
     );
     let total = if sum.unpriced > 0 {
         format!(
@@ -1080,8 +1146,10 @@ fn what_if(out: &mut String, prepared: &Prepared) {
         paragraph(
             out,
             &format!(
-                "{window} cyc of window and {:+.0} cyc of priced cost consume {consumed:.*}% of the {deadline} cyc deadline.",
-                sum.high, PERCENT_DIGITS
+                "{window} cyc of window and {:+.0} cyc of priced cost consume {}{consumed:.*}% of the {deadline} cyc deadline.",
+                sum.high,
+                if sum.unpriced > 0 { "at least " } else { "" },
+                PERCENT_DIGITS
             ),
             76,
         );
@@ -1122,6 +1190,9 @@ fn contention_text(candidate: &Candidate) -> String {
         (Some(priced), _) if priced.unpriced() == 0 && priced.is_point_estimate() => {
             format!("{:+.0} cyc", priced.high)
         }
+        (Some(priced), _) if priced.unpriced() == 0 => {
+            format!("{:+.0} .. {:+.0} cyc", priced.low, priced.high)
+        }
         (Some(priced), _) => {
             format!("{:+.0} cyc, {} unpriced", priced.low, priced.unpriced())
         }
@@ -1129,6 +1200,15 @@ fn contention_text(candidate: &Candidate) -> String {
         (None, Some(note)) => note.split(',').next().unwrap_or(note).to_string(),
         (None, None) => "unknown".to_string(),
     }
+}
+
+/// the requester endpoints of the terms that carry no number, in the order the terms came.
+pub(crate) fn unpriced_labels(terms: &[Term]) -> Vec<String> {
+    terms
+        .iter()
+        .filter(|term| term.high.is_none())
+        .map(|term| format!("{}.{}", term.requester, term.endpoint))
+        .collect()
 }
 
 /// the declared rate of the requester a term prices, in transactions per second.

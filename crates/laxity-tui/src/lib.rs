@@ -1314,6 +1314,7 @@ mod tests {
                     name: "arena".to_string(),
                     bytes: 348_160,
                     regions: "sram1,sram2,sram3".to_string(),
+                    run_time: false,
                     overlaps: vec![audit::Overlap {
                         endpoint: "gpdma1.data".to_string(),
                         region: "sram3".to_string(),
@@ -1331,6 +1332,7 @@ mod tests {
                     name: "runtime.state".to_string(),
                     bytes: 88,
                     regions: "sram3".to_string(),
+                    run_time: false,
                     overlaps: Vec::new(),
                 },
             ],

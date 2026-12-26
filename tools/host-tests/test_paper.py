@@ -22,10 +22,10 @@ AUDIT = {
     ],
     "candidate": [
         {"object": "arena", "region": "sram1", "declared": True, "contention": "no_requester", "unpriced": 0, "quiet": "priced", "quiet_cyc": 0},
-        {"object": "arena", "region": "sram3", "declared": True, "contention": "priced", "contention_low": 3741, "contention_high": 3741, "unpriced": 0, "quiet": "priced", "quiet_cyc": 31},
+        {"object": "arena", "region": "sram3", "declared": True, "contention": "priced", "contention_low": 3741, "unpriced": 2, "unpriced_overlaps": ["gpdma1.descriptors", "emw3080.spi dma"], "quiet": "priced", "quiet_cyc": 31},
         {"object": "arena", "region": "sram4", "declared": False, "contention": "no_requester", "unpriced": 0, "quiet": "unknown"},
         {"object": "stack", "region": "sram2", "declared": True, "contention": "no_requester", "unpriced": 0, "quiet": "priced", "quiet_cyc": 2},
-        {"object": "stack", "region": "sram3", "declared": True, "contention": "priced", "contention_low": 3229, "unpriced": 1, "quiet": "priced", "quiet_cyc": 31},
+        {"object": "stack", "region": "sram3", "declared": True, "contention": "priced", "contention_low": 3229, "unpriced": 1, "unpriced_overlaps": ["emw3080.spi dma"], "quiet": "priced", "quiet_cyc": 31},
     ],
     "diagnostic": [{"kind": "measured_on_another_image", "object": "arena"}],
 }
@@ -39,6 +39,17 @@ CHARACTERISATION = {
 }
 
 
+def complete(diagnostic=()):
+    """the same audit with a number on every overlap."""
+    rows = []
+    for row in AUDIT["candidate"]:
+        row = {key: value for key, value in row.items() if key != "unpriced_overlaps"}
+        if row["contention"] == "priced":
+            row.update(unpriced=0, contention_high=row["contention_low"])
+        rows.append(row)
+    return dict(AUDIT, candidate=rows, diagnostic=list(diagnostic))
+
+
 def rendered():
     """every string the renderers produce for the sample data, under every condition."""
     out = [paper.table("lr", ["cell", "value"], [["a_b", "1"]])]
@@ -47,7 +58,7 @@ def rendered():
     out += [paper.shared_bank_paragraph(n) for n in (0, 1, 2)]
     out += [paper.decomposition_paragraph(flag) for flag in (True, False)]
     out += [paper.provenance_paragraph(flag) for flag in (True, False)]
-    out += [paper.audit_paragraph(AUDIT, [("emw3080", "spi dma")]), paper.audit_paragraph(AUDIT, [])]
+    out += [paper.audit_paragraph(AUDIT), paper.audit_paragraph(complete())]
     out += [paper.limitations_paragraph(CHARACTERISATION)]
     out += [paper.FIXED[name] for name in sorted(paper.FIXED)]
     macros = paper.Macros()
@@ -141,15 +152,17 @@ class PaperTests(unittest.TestCase):
         self.assertTrue(paper.decomposition_paragraph(False).endswith("\\lxGap{gate 1 and the sum of gates 2 and 3 differ by more than the gate tolerance}"))
         self.assertTrue(paper.provenance_paragraph(False).endswith("The capture metadata records neither the flash wait states nor the voltage scaling range."))
         self.assertTrue(paper.provenance_paragraph(True).endswith("The builds ran with \\lxFlashWaitStates{} flash wait states in voltage scaling range \\lxVoltageRange{}."))
-        unpriced = paper.audit_paragraph(AUDIT, [("emw3080", "spi dma")])
-        self.assertIn("One declared overlap stays unpriced because \\texttt{emw3080 spi dma} has never been measured, so a candidate carrying it has no upper bound.", unpriced)
-        self.assertIn("The arena costs \\lxAuditArenaSRAMThree{} cycles in SRAM3, and only its quiet charge in SRAM1.", unpriced)
+        unpriced = paper.audit_paragraph(AUDIT)
+        self.assertIn("Three declared overlaps stay unpriced because the arena against \\texttt{gpdma1 descriptors}, the arena against \\texttt{emw3080 spi dma} and the stack against \\texttt{emw3080 spi dma} have never been measured, so a candidate carrying one has no upper bound.", unpriced)
+        self.assertIn("The arena costs at least \\lxAuditArenaSRAMThree{} cycles in SRAM3, and only its quiet charge in SRAM1.", unpriced)
         self.assertTrue(unpriced.endswith("the audit names both images beside each row."))
-        two = paper.audit_paragraph(AUDIT, [("emw3080", "spi dma"), ("usart1", "rx")])
-        self.assertIn("Two declared overlaps stay unpriced because \\texttt{emw3080 spi dma} and \\texttt{usart1 rx} have never been measured, so a candidate carrying them has no upper bound.", two)
-        clean = dict(AUDIT, diagnostic=[])
-        self.assertNotIn("unpriced", paper.audit_paragraph(clean, []))
-        self.assertNotIn("another image", paper.audit_paragraph(clean, []))
+        one = complete()
+        one["term"] = [{"object": "stack", "requester": "usart1", "endpoint": "rx"}]
+        self.assertIn("One declared overlap stays unpriced because the stack against \\texttt{usart1 rx} has never been measured, so a candidate carrying it has no upper bound.", paper.audit_paragraph(one))
+        clean = paper.audit_paragraph(complete())
+        self.assertIn("The arena costs \\lxAuditArenaSRAMThree{} cycles in SRAM3", clean)
+        self.assertNotIn("unpriced", clean)
+        self.assertNotIn("another image", clean)
         limits = paper.limitations_paragraph(CHARACTERISATION)
         self.assertTrue(limits.endswith("because the stride sweep on this platform came out flat."))
         self.assertNotIn("stride", paper.limitations_paragraph(dict(CHARACTERISATION, resolution="object")))

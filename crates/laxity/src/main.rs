@@ -6,7 +6,7 @@ mod characterise;
 mod console;
 mod summary;
 
-use laxity_audit::render::{prepare, text, verdict};
+use laxity_audit::render::{prepare, text, verdict, Asked};
 use laxity_audit::report::{self as toml_form, Paths};
 use laxity_audit::{AuditInputs, Objects};
 use laxity_core::characterisation::Characterisation;
@@ -188,11 +188,12 @@ fn check(command: &str, rest: &[String]) -> Result<String, String> {
     }
 }
 
-const AUDIT_USAGE: &str = "usage: laxity audit [--format text|toml] [--place OBJECT=REGION]... [--against PATH] [--explain] [--check-deadline] [<elf> <profile> <characterisation> [laxity.toml] [image-sha256]]";
+const AUDIT_USAGE: &str = "usage: laxity audit [--workload NAME] [--format text|toml] [--place OBJECT=REGION]... [--against PATH] [--explain] [--check-deadline] [<elf> <profile> <characterisation> [laxity.toml] [image-sha256]]";
 
 /// the audit's flags, taken out of its arguments before the paths are counted.
 #[derive(Default)]
 struct AuditFlags {
+    workload: Option<String>,
     toml: bool,
     place: Vec<(String, String)>,
     against: Option<PathBuf>,
@@ -218,6 +219,10 @@ fn audit_flags(args: &[String]) -> Result<(AuditFlags, Vec<String>), String> {
                         other.unwrap_or("nothing")
                     ))
                 }
+            },
+            "--workload" => match args.next().filter(|name| !name.starts_with("--")) {
+                Some(name) => flags.workload = Some(name.clone()),
+                None => return Err("--workload takes the name of a [workload.*] table".to_string()),
             },
             "--place" => {
                 let pair = args.next().map(String::as_str).unwrap_or_default();
@@ -285,8 +290,11 @@ fn run_audit(args: &[String]) -> Result<Audited, String> {
         &characterisation,
         inputs.config.as_deref(),
         inputs.audited.as_deref(),
-        &flags.place,
-        against,
+        Asked {
+            workload: flags.workload.as_deref(),
+            place: flags.place,
+            against,
+        },
     )?;
     let mut audited = Audited {
         stdout: match flags.toml {
@@ -362,8 +370,7 @@ fn run_paper(args: &[String]) -> Result<ExitCode, String> {
         &characterisation,
         Some(path_str(&config)),
         None,
-        &[],
-        None,
+        Asked::default(),
     )?;
     let audit = toml_form::render(
         &prepared,
@@ -495,6 +502,8 @@ native, this binary:
   audit <elf> <profile> <characterisation> [laxity.toml] [image-sha256]
                  the same, with every path named
   audit flags, beside either form:
+    --workload NAME        the [workload.*] table to audit, needed only when
+                           laxity.toml declares several
     --format text|toml     the report as text, the default, or as a TOML
                            document for a script to read
     --place OBJECT=REGION  price a run-time object in one region, repeatable
@@ -503,7 +512,8 @@ native, this binary:
     --explain              print the arithmetic under every priced row
     --check-deadline       end on a verdict against the deadline and exit 0
                            within it, 3 over it, and 4 when an overlap with
-                           no number leaves no upper bound
+                           no number, an object that is not placed or a
+                           requester left out leaves no upper bound
   paper [--captures DIR] [--out DIR]
                  write the paper's numbers, tables, figures and paragraphs
                  from the captures, results/raw by default, into

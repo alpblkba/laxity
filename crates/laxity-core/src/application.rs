@@ -150,8 +150,37 @@ impl ApplicationDocument {
             if requester.name.trim().is_empty() || requester.endpoint.trim().is_empty() {
                 return Err("every [[requester]] needs a name and an endpoint".to_string());
             }
+            // a negative rate would take cycles off the total, and one that is not a number compares false against every deadline.
+            if let Some(rate) = requester.transactions_per_second {
+                if !rate.is_finite() || rate < 0.0 {
+                    return Err(format!(
+                        "{}.{} declares {rate} transactions per second, which is not a rate",
+                        requester.name, requester.endpoint
+                    ));
+                }
+            }
         }
         Ok(document)
+    }
+
+    /// the workload to audit: the one asked for, or the only one the file gives a table to.
+    ///
+    /// the choice is refused rather than made when there are several, since an audit of the wrong one prices real objects and reads as an answer.
+    pub fn audited_workload(&self, asked: Option<&str>) -> Result<String, String> {
+        let names: Vec<&str> = self.workload.keys().map(String::as_str).collect();
+        match (asked, names.as_slice()) {
+            (_, []) => Err("this configuration declares no [workload.*] table, so there is no window to price an overlap in".to_string()),
+            (Some(name), _) if names.contains(&name) => Ok(name.to_string()),
+            (Some(name), _) => Err(format!(
+                "this configuration declares no workload {name}, only {}",
+                names.join(", ")
+            )),
+            (None, [only]) => Ok(only.to_string()),
+            (None, _) => Err(format!(
+                "this configuration declares several workloads, {}, so name one with --workload",
+                names.join(", ")
+            )),
+        }
     }
 
     /// the object one requester's `object` field names, found by its qualified workload.name form.

@@ -246,7 +246,7 @@ const UNDECLARED_WINDOW: u64 = 320_000;
 #[derive(Clone, Debug)]
 pub struct DeclaredWorkload {
     pub workload: Workload,
-    /// the window as declared, which is nothing when the config carries no table for this workload or a table that names no window. the workload's own window_cycles has the fallback already applied.
+    /// the window as declared, which is nothing only when no config was given.
     pub declared_window: Option<u64>,
     pub deadline_cycles: Option<u64>,
     pub unresolved: Vec<String>,
@@ -280,13 +280,18 @@ impl DeclaredWorkload {
         }
     }
 
+    /// the workload `asked` names, or the only one the file declares.
     pub fn load(
         path: &str,
-        name: &str,
+        asked: Option<&str>,
         profile: &Profile,
         source: Objects,
     ) -> Result<DeclaredWorkload, String> {
-        DeclaredWorkload::from_document(&ApplicationDocument::load(path)?, name, profile, source)
+        let document = ApplicationDocument::load(path)?;
+        let name = document
+            .audited_workload(asked)
+            .map_err(|error| format!("{path}: {error}"))?;
+        DeclaredWorkload::from_document(&document, &name, profile, source)
     }
 
     /// project one workload out of the declaration.
@@ -299,7 +304,10 @@ impl DeclaredWorkload {
         source: Objects,
     ) -> Result<DeclaredWorkload, String> {
         let table = document.workload.get(name);
-        let declared_window = table.and_then(|table| table.window_cycles);
+        // the window turns a rate into a count, so without one there is nothing to price, and a number of this reader's own would stand behind the application's name.
+        let window_cycles = table
+            .and_then(|table| table.window_cycles)
+            .ok_or_else(|| format!("the workload {name} declares no window_cycles, so no requester's rate can be turned into a transaction count"))?;
         let deadline_cycles = table.and_then(|table| table.deadline_cycles);
         let mut unresolved = Vec::new();
         let mut diagnostics = Vec::new();
@@ -399,7 +407,7 @@ impl DeclaredWorkload {
             diagnostics,
             workload: Workload {
                 name: name.to_string(),
-                window_cycles: declared_window.unwrap_or(UNDECLARED_WINDOW),
+                window_cycles,
                 objects,
                 requesters,
                 elsewhere: document
@@ -409,7 +417,7 @@ impl DeclaredWorkload {
                     .map(|object| object.qualified_name())
                     .collect(),
             },
-            declared_window,
+            declared_window: Some(window_cycles),
             deadline_cycles,
             unresolved,
             platform_mismatch,
@@ -477,6 +485,7 @@ pub enum Condition {
     CarvedObjectHasNoSize,
     DeclaredRegionNotInProfile,
     CoefficientNamesNoObject,
+    CoefficientNamesNoRequester,
     CoefficientForAnotherWorkload,
     WindowNotDeclared,
     DeadlineNotDeclared,
@@ -558,7 +567,7 @@ pub struct Audit {
     pub placements: Vec<Placement>,
     /// objects the characterisation or the workload names that the source does not carry, or that landed outside every declared region.
     pub unplaced: Vec<String>,
-    /// coefficients dropped because the object they name is not placed in this binary.
+    /// coefficients that price nothing here, because the object they name is not in this binary or the requester they name is not declared.
     pub unattached: Vec<String>,
     /// coefficients dropped because the object they name belongs to another workload, which the binary may carry and this workload does not price.
     pub other_workload: Vec<String>,
@@ -632,7 +641,7 @@ pub fn audit_from(
         characterisation,
         &join.placements,
         &mut join.runtime_placed,
-        &workload.elsewhere,
+        workload,
         &mut diagnostics,
     );
 
@@ -1026,7 +1035,7 @@ fn attach_coefficients(
     characterisation: &Characterisation,
     placements: &[Placement],
     runtime_placed: &mut [RuntimePlaced],
-    elsewhere: &[String],
+    workload: &Workload,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> (Characterisation, Vec<String>, Vec<String>) {
     let mut applicable = characterisation.clone();
@@ -1035,6 +1044,26 @@ fn attach_coefficients(
     let mut other_workload = Vec::new();
     applicable.coefficients.retain(|coefficient| {
         let keep = placed_names.contains(&coefficient.object.as_str());
+        // a coefficient for one of this workload's objects against a requester nobody declares prices nothing, which is worth saying since a misspelled requester ends up here.
+        let endpoint = format!("{}.{}", coefficient.requester, coefficient.endpoint);
+        let declared = workload.requesters.iter().any(|item| {
+            item.name == coefficient.requester && item.endpoint == coefficient.endpoint
+        });
+        let ours = workload
+            .objects
+            .iter()
+            .any(|spec| spec.name == coefficient.object);
+        if ours && !declared {
+            diagnostics.push(Diagnostic::on(
+                Condition::CoefficientNamesNoRequester,
+                &coefficient.object,
+            ));
+            unattached.push(format!(
+                "{} x {endpoint}, and no requester here is {endpoint}",
+                coefficient.object
+            ));
+            return keep;
+        }
         if !keep {
             let mut label = format!(
                 "{} x {}.{}",
@@ -1052,7 +1081,7 @@ fn attach_coefficients(
                     "{label}, {}",
                     basis_from(&coefficient.basis, coefficient.source.as_ref())
                 )),
-                None if elsewhere.contains(&coefficient.object) => {
+                None if workload.elsewhere.contains(&coefficient.object) => {
                     diagnostics.push(Diagnostic::on(
                         Condition::CoefficientForAnotherWorkload,
                         &coefficient.object,

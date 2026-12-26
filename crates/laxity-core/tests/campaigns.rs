@@ -129,13 +129,17 @@ fn the_descriptor_term_is_an_order_above_the_runtime_state_floor() {
         160_000_000,
     )
     .unwrap();
-    assert_eq!(answer.terms.len(), 2);
-    let descriptors = answer
-        .terms
-        .iter()
-        .find(|t| t.endpoint == "descriptors")
-        .unwrap();
-    let data = answer.terms.iter().find(|t| t.endpoint == "data").unwrap();
+    // two objects against two endpoints are four overlaps, and the fixture prices one per object.
+    assert_eq!((answer.terms.len(), answer.unpriced()), (4, 2));
+    let term = |object: &str, endpoint: &str| {
+        answer
+            .terms
+            .iter()
+            .find(|t| t.object == object && t.endpoint == endpoint)
+            .unwrap()
+    };
+    let descriptors = term("stack", "descriptors");
+    let data = term("runtime.state", "data");
     assert!((descriptors.high.unwrap() - 0.029 * 25_600.0).abs() < 1e-6);
     assert!((data.high.unwrap() - 0.003 * 25_600.0).abs() < 1e-6);
     assert!(descriptors.high.unwrap() > 9.0 * data.high.unwrap());

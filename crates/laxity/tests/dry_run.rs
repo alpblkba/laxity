@@ -64,6 +64,7 @@ fn every_subcommand_answers_without_reading_a_file_or_opening_a_port() {
         vec!["audit", "--place", "arena=sram3", "--place", "stack=sram1"],
         vec!["audit", "--against", "no-such-objects.toml"],
         vec!["audit", "--explain"],
+        vec!["audit", "--workload", "inference"],
         vec!["audit", "--check-deadline"],
         vec![
             "audit",
@@ -223,6 +224,10 @@ fn an_argument_the_binary_does_not_accept_is_refused_by_the_dry_run() {
             "--place takes OBJECT=REGION",
         ),
         (vec!["audit", "--against"], "--against takes a path"),
+        (
+            vec!["audit", "--workload", "--explain"],
+            "--workload takes the name",
+        ),
         (vec!["audit", "--explain", "--format", "toml"], "--explain"),
         (
             vec!["audit", "--check-deadline=yes"],

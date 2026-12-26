@@ -283,25 +283,39 @@ def runtime_objects(audit):
     return [o["name"] for o in audit.get("object", []) if o.get("placed") == "run_time"]
 
 
-def audit_paragraph(audit, unpriced):
-    """the audit paragraph, where unpriced lists the requester and endpoint of every declared overlap that carries no number."""
+def no_number(n):
+    return "%d overlap%s no number" % (n, " carries" if n == 1 else "s carry")
+
+
+def unpriced_overlaps(audit):
+    """the object, requester and endpoint of every declared overlap that carries no number, as the audit names them."""
+    found = [(c["object"], label) for c in audit.get("candidate", []) if c.get("declared") for label in c.get("unpriced_overlaps", [])]
+    found = [(obj,) + tuple(label.split(".", 1)) for obj, label in found]
+    found += [(t["object"], t["requester"], t["endpoint"]) for t in audit.get("term", []) if not t.get("priced")]
+    # an object that may land in two banks the same endpoint touches is still one pair nobody measured.
+    return list(dict.fromkeys(found))
+
+
+def audit_paragraph(audit):
     objects = runtime_objects(audit)
     sentences = ["Priced against image \\lxAuditImage{}, the reference audit places %s at run time and prices every region they may occupy." % joined("the " + o for o in objects)]
     for obj in objects:
         rows = [c for c in audit.get("candidate", []) if c["object"] == obj and c.get("declared")]
-        priced = ["\\%s{} cycles in %s" % (audit_macro(obj, c["region"]), c["region"].upper()) for c in rows if c["contention"] == "priced"]
+        # a row without contention_high left an overlap out, so its figure is a floor and the sentence says so.
+        priced = ["%s\\%s{} cycles in %s" % ("" if "contention_high" in c else "at least ", audit_macro(obj, c["region"]), c["region"].upper()) for c in rows if c["contention"] == "priced"]
         quiet = [c["region"].upper() for c in rows if c["contention"] == "no_requester"]
         sentence = "The %s costs %s" % (obj, joined(priced))
         if quiet:
             # an object with no priced candidate has nothing for the clause to follow, so it opens without the comma and the and.
             sentence += (", and only its quiet charge in " if priced else "only its quiet charge in ") + " and ".join(quiet)
         sentences.append(sentence + ".")
+    unpriced = unpriced_overlaps(audit)
     if unpriced:
         n = len(unpriced)
-        names = joined("\\texttt{%s %s}" % (tex(requester), tex(endpoint)) for requester, endpoint in unpriced)
+        names = joined("the %s against \\texttt{%s %s}" % (tex(obj), tex(requester), tex(endpoint)) for obj, requester, endpoint in unpriced)
         sentences.append("%s declared %s %s unpriced because %s %s never been measured, so a candidate carrying %s has no upper bound." % (
             NUMBERS[n] if n < len(NUMBERS) else str(n), "overlap" if n == 1 else "overlaps", "stays" if n == 1 else "stay",
-            names, "has" if n == 1 else "have", "it" if n == 1 else "them"))
+            names, "has" if n == 1 else "have", "it" if n == 1 else "one"))
     audited = audit.get("inputs", {}).get("audited_image")
     elsewhere = any(t.get("image") not in (None, audited) for t in audit.get("term", [])) or \
         any(d["kind"] == "measured_on_another_image" for d in audit.get("diagnostic", []))
@@ -563,15 +577,9 @@ def generate(root, audit_path, captures_dir, out):
     attempt("lxAuditImage", "declared, audit.toml, inputs.audited_image", lambda: image(audit["inputs"]["audited_image"]))
     for c in audit.get("candidate", []):
         if c.get("declared") and c["contention"] == "priced":
-            bound = "an upper bound" if "contention_high" in c else "a lower bound, since %d overlap carries no number" % c["unpriced"]
+            bound = "an upper bound" if "contention_high" in c else "a lower bound, since " + no_number(c["unpriced"])
             attempt(audit_macro(c["object"], c["region"]), "audit.toml, %s in %s, contention plus quiet, %s" % (c["object"], c["region"], bound),
                     lambda c=c: thin(c["contention_low"] + c["quiet_cyc"]))
-    unpriced = []
-    for obj in runtime_objects(audit):
-        if any(c["object"] == obj and c.get("unpriced", 0) > 0 for c in audit.get("candidate", [])):
-            # the candidate rows count an unpriced overlap without naming it, so its requester and endpoint come from the characterisation entry that left it unmeasured.
-            unpriced += [(e["requester"], e["endpoint"]) for e in characterisation.get("coefficient", []) if e["object"] == obj and e["basis"] == "unmeasured"]
-    unpriced += [(t["requester"], t["endpoint"]) for t in audit.get("term", []) if not t.get("priced")]
 
     # the characterisation's bounds
     for entry in characterisation.get("coefficient", []):
@@ -610,7 +618,7 @@ def generate(root, audit_path, captures_dir, out):
         paragraphs[name] = text
     paragraphs["shared-bank"] = shared_bank_paragraph(dirty)
     paragraphs["decomposition"] = decomposition_paragraph(within)
-    paragraphs["audit"] = audit_paragraph(audit, unpriced)
+    paragraphs["audit"] = audit_paragraph(audit)
     paragraphs["limitations"] = limitations_paragraph(characterisation)
     paragraphs["provenance"] = provenance_paragraph(flash_recorded)
 
@@ -719,7 +727,7 @@ def generate(root, audit_path, captures_dir, out):
                 continue
             contention = c.get("contention_low", 0)
             if c["contention"] == "priced" and "contention_high" not in c:
-                left_out.append("%s in %s is drawn at its lower bound, since %d overlap carries no number" % (obj, c["region"], c["unpriced"]))
+                left_out.append("%s in %s is drawn at its lower bound, since %s" % (obj, c["region"], no_number(c["unpriced"])))
             points.append([c["region"], "%d" % (contention + c["quiet_cyc"])])
         colour = colours[number % len(colours)]
         bars.append((obj, "draw=%s, fill=%s!40" % (colour, colour), obj, ["region", "cycles"], points))

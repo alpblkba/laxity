@@ -2,7 +2,7 @@
 //!
 //! it is a second rendering of the result the text form prints and not a second computation: everything here is read out of the same `Prepared` the text renderer reads, and a test holds every number in the reference document to the text of the same audit. something the text shows as unknown is left out and named by a status key, never written as 0.
 
-use crate::render::{contention_of, Contention, Prepared, Sum};
+use crate::render::{contention_of, unpriced_labels, Contention, Prepared, Sum};
 use crate::{Diagnostic, Drift, Objects};
 use laxity_core::application::SymbolKind;
 use laxity_core::characterisation::Basis;
@@ -106,6 +106,9 @@ struct CandidateOut {
     #[serde(skip_serializing_if = "Option::is_none")]
     contention_high: Option<i64>,
     unpriced: usize,
+    /// the requester endpoints behind that count, so that a reader of this form does not have to guess them from the characterisation.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    unpriced_overlaps: Vec<String>,
     quiet: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     quiet_cyc: Option<i64>,
@@ -285,6 +288,9 @@ pub fn render(prepared: &Prepared, paths: &Paths) -> Result<String, String> {
                     .map(|cost| cyc(cost.high, &label))
                     .transpose()?,
                 unpriced,
+                unpriced_overlaps: priced
+                    .map(|cost| unpriced_labels(&cost.terms))
+                    .unwrap_or_default(),
                 quiet: if row.quiet.is_some() {
                     "priced"
                 } else {
@@ -349,9 +355,9 @@ fn total(prepared: &Prepared) -> Result<Total, String> {
         low,
         high,
         unpriced,
-        terms,
+        priced,
     } = prepared.total();
-    let state = if terms == 0 && prepared.chosen.is_empty() {
+    let state = if priced + unpriced == 0 && prepared.chosen.is_empty() {
         "none"
     } else if unpriced > 0 {
         "lower_bound"
@@ -361,7 +367,7 @@ fn total(prepared: &Prepared) -> Result<Total, String> {
     let work = &prepared.declared.workload;
     Ok(Total {
         state,
-        priced_terms: terms,
+        priced_terms: priced,
         cycles_low: (state != "none")
             .then(|| cyc(low, "the total"))
             .transpose()?,
@@ -441,8 +447,7 @@ mod tests {
             &characterisation,
             path.to_str(),
             None,
-            &[],
-            None,
+            Default::default(),
         );
         std::fs::remove_file(&path).unwrap();
         let paths = super::Paths {

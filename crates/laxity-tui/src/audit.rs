@@ -3,8 +3,7 @@
 //! the printed report shows everything at once, which is what a pipe wants and what a reader of a real firmware cannot use: the reference image carries 1277 allocated symbols. this screen is the same audit walked one object at a time.
 
 use laxity_audit::{audit_from, region_label, Audit, DeclaredWorkload, Objects, Workload};
-use laxity_core::characterisation::{characterise_command, Basis, Characterisation};
-use laxity_core::cost::Requester;
+use laxity_core::characterisation::{Basis, Characterisation};
 use laxity_core::profile::Profile;
 
 /// one overlap of one object with one requester endpoint.
@@ -24,6 +23,8 @@ pub struct Object {
     pub name: String,
     pub bytes: u64,
     pub regions: String,
+    /// placed by the program while it runs, so it has no overlap rows and its candidate rows are the whole answer for it.
+    pub run_time: bool,
     pub overlaps: Vec<Overlap>,
 }
 
@@ -87,7 +88,7 @@ fn estimate_text(low: Option<f64>, high: Option<f64>) -> String {
 
 /// what one object would cost if it were placed in each declared region, one row per region.
 ///
-/// the coefficient lookup inside laxity_core::cost matches an object, a requester and an endpoint and ignores the region structurally, because the schema carries no region key on a coefficient. when a region dependent coefficient is measured, the rule that keeps it out of the other regions arrives with the schema change that lets an entry name one.
+/// the coefficient lookup is laxity_core::cost's own, so an entry that names a region prices only there and an endpoint nobody measured is a row without a number.
 fn what_if_rows(
     object: &str,
     bytes: u64,
@@ -99,13 +100,12 @@ fn what_if_rows(
 ) -> Vec<WhatIf> {
     laxity_audit::candidates(object, bytes, section, profile, characterisation, work)
         .into_iter()
-        .map(|candidate| candidate_row(object, candidate, work, with_quiet_charge))
+        .map(|candidate| candidate_row(candidate, work, with_quiet_charge))
         .collect()
 }
 
 /// one candidate region, laid out for the screen from the shared pricing in laxity_audit::candidates.
 fn candidate_row(
-    object: &str,
     candidate: laxity_audit::Candidate,
     work: &Workload,
     with_quiet_charge: bool,
@@ -131,55 +131,36 @@ fn candidate_row(
         };
     };
 
-    let here: Vec<&Requester> = work
-        .requesters
+    let terms = priced
+        .terms
         .iter()
-        .filter(|requester| requester.region == candidate.region_id)
-        .collect();
-    let mut terms = Vec::new();
-    for requester in &here {
-        let endpoint = format!("{}.{}", requester.name, requester.endpoint);
-        match priced
-            .terms
-            .iter()
-            .find(|term| term.requester == requester.name && term.endpoint == requester.endpoint)
-        {
-            Some(term) => {
-                let image = match &term.source {
-                    Some(source) => format!(", image {}", &source.image_sha256[..8]),
-                    None => String::new(),
-                };
-                // an unmeasured entry is a gap somebody recorded, so its row carries the same command a gap nobody recorded carries. the label answers with the bare word, which is its job, and the command belongs here.
-                let fix = match &term.basis {
-                    Basis::Unmeasured { remediation } => format!(", {remediation}"),
-                    _ => String::new(),
-                };
-                terms.push(WhatIfTerm {
-                    endpoint,
-                    detail: format!("{}{image}{fix}", term.basis.label()),
-                });
+        .map(|term| {
+            let image = match &term.source {
+                Some(source) => format!(", image {}", &source.image_sha256[..8]),
+                None => String::new(),
+            };
+            // the label answers with the bare word, which is its job, and the command that would close the gap belongs here.
+            let fix = match &term.basis {
+                Basis::Unmeasured { remediation } => format!(", {remediation}"),
+                _ => String::new(),
+            };
+            WhatIfTerm {
+                endpoint: format!("{}.{}", term.requester, term.endpoint),
+                detail: format!("{}{image}{fix}", term.basis.label()),
             }
-            // an endpoint the characterisation carries no coefficient for at all produces no term, so the model can say nothing about it and the row counts it among the endpoints that are not priced.
-            None => terms.push(WhatIfTerm {
-                endpoint,
-                detail: format!(
-                    "no coefficient, {}",
-                    characterise_command(object, &requester.name, &requester.endpoint)
-                ),
-            }),
-        }
-    }
+        })
+        .collect();
 
     // the number first and then how much of it is priced, because a figure standing alone reads as the cost of the placement rather than as the part of it anybody has measured.
-    let carried = priced.terms.len() - priced.unpriced();
+    let all = priced.terms.len();
     WhatIf {
         region: candidate.region.clone(),
         verdict: format!(
             "{} cyc, {} of {} endpoint{} priced{quiet}",
             estimate_text(Some(priced.low), Some(priced.high)),
-            carried,
-            here.len(),
-            if here.len() == 1 { "" } else { "s" }
+            all - priced.unpriced(),
+            all,
+            if all == 1 { "" } else { "s" }
         ),
         terms,
     }
@@ -194,8 +175,8 @@ impl AuditModel {
         app_config: Option<&str>,
     ) -> Result<AuditModel, String> {
         let declared = match app_config {
-            Some(path) => DeclaredWorkload::load(path, "inference", profile, source)?,
-            None => DeclaredWorkload::undeclared("inference"),
+            Some(path) => DeclaredWorkload::load(path, None, profile, source)?,
+            None => DeclaredWorkload::undeclared("undeclared"),
         };
         let work = &declared.workload;
         let report: Audit = audit_from(source, profile, characterisation, work, None)?;
@@ -212,6 +193,7 @@ impl AuditModel {
                     .map(|id| region_label(&profile.regions, id))
                     .collect::<Vec<_>>()
                     .join(","),
+                run_time: false,
                 overlaps: report
                     .cost
                     .terms
@@ -246,6 +228,7 @@ impl AuditModel {
             name: object.name.clone(),
             bytes: object.declared_bytes.unwrap_or(0),
             regions: "chosen at run time".to_string(),
+            run_time: true,
             overlaps: Vec::new(),
         }));
         // largest first, because the object that dominates a placement is the one a reader wants under the cursor when the screen opens.
@@ -310,6 +293,35 @@ impl AuditModel {
         })
     }
 
+    /// the cost line of the screen, which claims a complete total only when there is one: a run-time object has a price per region and none in the total, so a total printed beside it says what it leaves out.
+    pub fn total_text(&self) -> String {
+        let run_time = self.objects.iter().filter(|object| object.run_time).count();
+        let left_out = format!(
+            "{run_time} object{} placed at run time",
+            if run_time == 1 { " is" } else { "s are" }
+        );
+        if run_time > 0 && self.objects.iter().all(|object| object.overlaps.is_empty()) {
+            return format!("no total, since {left_out} and priced per region");
+        }
+        let mut text = if self.unpriced == 0 {
+            format!(
+                "total {:+.0} cyc, every overlap carries a number",
+                self.total_low
+            )
+        } else {
+            format!(
+                "total at least {:+.0} cyc, {} overlap{} unmeasured, so no upper bound",
+                self.total_low,
+                self.unpriced,
+                if self.unpriced == 1 { "" } else { "s" }
+            )
+        };
+        if run_time > 0 {
+            text.push_str(&format!(", and {left_out} and not in it"));
+        }
+        text
+    }
+
     /// the candidate rows for the object under the cursor, computed at load time.
     pub fn what_if(&self, selected: usize) -> &[WhatIf] {
         self.candidates
@@ -322,6 +334,7 @@ impl AuditModel {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use laxity_core::cost::Requester;
 
     const PROFILE: &str = "schema_version = 1\n\n[device]\nid = \"stm32u585\"\ndisplay_name = \"B-U585I-IOT02A / STM32U585AI\"\narchitecture = \"Cortex-M33\"\nclock_hz = 160000000\n\n[[memory_regions]]\nid = \"sram1\"\nqos_id = 1\nlabel = \"SRAM1\"\nstart = 0x20000000\nsize = 0x00030000\n\n[[memory_regions]]\nid = \"sram2\"\nqos_id = 2\nlabel = \"SRAM2\"\nstart = 0x20030000\nsize = 0x00010000\n\n[[memory_regions]]\nid = \"sram3\"\nqos_id = 3\nlabel = \"SRAM3\"\nstart = 0x20040000\nsize = 0x00080000\n\n[[memory_regions]]\nid = \"sram4\"\nqos_id = 4\nlabel = \"SRAM4\"\nstart = 0x28000000\nsize = 0x00004000\n";
 
@@ -545,7 +558,7 @@ mod tests {
         // the object of the what if is the object of the command, so a row for an endpoint nobody measured names all three arguments rather than the requester alone.
         assert_eq!(
             missing.detail,
-            "no coefficient, run: laxity characterise --object stack --requester emw3080 --endpoint 'spi dma'"
+            "unmeasured, run: laxity characterise --object stack --requester emw3080 --endpoint 'spi dma'"
         );
     }
 }

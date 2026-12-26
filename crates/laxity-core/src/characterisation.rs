@@ -431,6 +431,18 @@ impl Characterisation {
                 remediation: command,
             })?;
             let what = format!("{} x {}.{}", item.object, item.requester, item.endpoint);
+            // one overlap has one price, and with two rows for it which one was read would depend on their order.
+            if coefficients.iter().any(|other: &Coefficient| {
+                other.object == item.object
+                    && other.requester == item.requester
+                    && other.endpoint == item.endpoint
+                    && other.region == item.region
+            }) {
+                return Err(match &item.region {
+                    Some(region) => format!("two coefficients for {what} in {region}"),
+                    None => format!("two coefficients for {what}"),
+                });
+            }
             let source = source_of("coefficient", &what, &basis, item.campaign, &campaigns)?;
             coefficients.push(Coefficient {
                 object: item.object,
@@ -496,6 +508,25 @@ impl Characterisation {
             .find(|item| item.region == region && item.victim == victim)
     }
 
+    /// the entry that prices one overlap in one region: the one measured in that region when there is one, and otherwise the one that names no region. an entry measured in another region is not an answer.
+    pub fn coefficient_in(
+        &self,
+        object: &str,
+        requester: &str,
+        endpoint: &str,
+        region: &str,
+    ) -> Option<&Coefficient> {
+        let named = |wanted: Option<&str>| {
+            self.coefficients.iter().find(|item| {
+                item.object == object
+                    && item.requester == requester
+                    && item.endpoint == endpoint
+                    && item.region.as_deref() == wanted
+            })
+        };
+        named(Some(region)).or_else(|| named(None))
+    }
+
     pub fn coefficient(
         &self,
         object: &str,
@@ -541,6 +572,28 @@ mod tests {
         let loaded = with("\n[[coefficient]]\nobject = \"s\"\nrequester = \"d\"\nendpoint = \"e\"\nregion = \"sram3\"\nbasis = \"measured\"\nvalue = 0.1\ncampaign = \"fixture\"\n\n[[coefficient]]\nobject = \"s\"\nrequester = \"d\"\nendpoint = \"f\"\nbasis = \"measured\"\nvalue = 0.1\ncampaign = \"fixture\"\n").unwrap();
         assert_eq!(loaded.coefficients[0].region.as_deref(), Some("sram3"));
         assert_eq!(loaded.coefficients[1].region, None);
+    }
+
+    #[test]
+    fn two_rows_for_one_overlap_are_refused_and_a_region_of_its_own_wins_over_none() {
+        let row = |region: &str, value: f64| {
+            format!("\n[[coefficient]]\nobject = \"s\"\nrequester = \"d\"\nendpoint = \"e\"\n{region}basis = \"measured\"\nvalue = {value}\ncampaign = \"fixture\"\n")
+        };
+        let sram3 = "region = \"sram3\"\n";
+        let err = with(&format!("{}{}", row("", 0.1), row("", 0.2))).unwrap_err();
+        assert_eq!(err, "two coefficients for s x d.e");
+        let err = with(&format!("{}{}", row(sram3, 0.1), row(sram3, 0.2))).unwrap_err();
+        assert_eq!(err, "two coefficients for s x d.e in sram3");
+
+        let loaded = with(&format!("{}{}", row("", 0.1), row(sram3, 0.2))).unwrap();
+        let value = |region: &str| match loaded.coefficient_in("s", "d", "e", region) {
+            Some(Coefficient {
+                basis: Basis::Measured { value },
+                ..
+            }) => *value,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!((value("sram1"), value("sram3")), (0.1, 0.2));
     }
 
     #[test]

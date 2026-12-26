@@ -1,6 +1,6 @@
 //! what a placement costs, and on what evidence.
 
-use crate::characterisation::{Basis, Characterisation, Source};
+use crate::characterisation::{characterise_command, Basis, Characterisation, Source};
 use crate::placement::{occupied_regions, Placement};
 use laxity_types::Region;
 
@@ -71,7 +71,9 @@ impl Cost {
 ///
 /// the sum is taken over each distinct region the victim occupies that the requester also touches, once per region however many of the victim's bytes are in it, and there is no resolution below a region because the stride sweep on this platform came out flat.
 ///
-/// a coefficient whose object or requester endpoint is not declared is an error rather than a skipped row, which is what tools/laxity does, since a coefficient nobody can attach is a measurement filed against nothing.
+/// every object that shares a region with a requester endpoint produces a term, whether or not anybody measured the pair. the terms used to be read off the characterisation's own rows, so a pair with no row produced nothing and a placement full of unmeasured traffic totalled zero.
+///
+/// a coefficient whose object is not placed is an error, since the caller narrows the characterisation to the objects it places. one whose requester endpoint is not declared prices nothing, because a characterisation describes a platform and a program need not run every requester on it.
 pub fn cost(
     placements: &[Placement],
     requesters: &[Requester],
@@ -90,86 +92,86 @@ pub fn cost(
     let (mut low_total, mut high_total) = (0.0f64, 0.0f64);
 
     for coefficient in &characterisation.coefficients {
-        let placement = placements
+        if !placements
             .iter()
-            .find(|placement| placement.object.name == coefficient.object)
-            .ok_or_else(|| {
-                format!(
-                    "characterisation coefficient names an undeclared object: {}",
-                    coefficient.object
-                )
-            })?;
-        let requester = requesters
-            .iter()
-            .find(|item| {
-                item.name == coefficient.requester && item.endpoint == coefficient.endpoint
-            })
-            .ok_or_else(|| {
-                format!(
-                    "characterisation coefficient names an undeclared requester endpoint: {}.{}",
-                    coefficient.requester, coefficient.endpoint
-                )
-            })?;
-
-        // a coefficient that names a region was measured there and prices nothing elsewhere, and a region the profile does not declare is refused like an undeclared object, since it is a measurement filed against nothing.
-        let measured_in = match &coefficient.region {
-            Some(name) => Some(
-                regions
-                    .iter()
-                    .find(|region| &region.name == name)
-                    .map(|region| region.id)
-                    .ok_or_else(|| {
-                        format!(
-                            "characterisation coefficient {} x {}.{} names the region {name}, which the profile does not declare",
-                            coefficient.object, coefficient.requester, coefficient.endpoint
-                        )
-                    })?,
-            ),
-            None => None,
-        };
-
-        let transactions = requester
-            .transactions_per_second
-            .map(|rate| rate * window_seconds);
-
-        for region in placement.regions(regions) {
-            if region != requester.region || measured_in.is_some_and(|id| id != region) {
-                continue;
+            .any(|placement| placement.object.name == coefficient.object)
+        {
+            return Err(format!(
+                "characterisation coefficient names an undeclared object: {}",
+                coefficient.object
+            ));
+        }
+        // a region the profile does not declare is refused like an undeclared object, since it is a measurement filed against nothing.
+        if let Some(name) = &coefficient.region {
+            if !regions.iter().any(|region| &region.name == name) {
+                return Err(format!(
+                    "characterisation coefficient {} x {}.{} names the region {name}, which the profile does not declare",
+                    coefficient.object, coefficient.requester, coefficient.endpoint
+                ));
             }
-            let (low, high) = match (&coefficient.basis, transactions) {
-                (Basis::Measured { value }, Some(count)) => {
-                    (Some(value * count), Some(value * count))
+        }
+    }
+
+    for placement in placements {
+        for id in placement.regions(regions) {
+            let region = regions
+                .iter()
+                .find(|region| region.id == id)
+                .map_or("", |region| region.name.as_str());
+            for requester in requesters.iter().filter(|item| item.region == id) {
+                let object = &placement.object.name;
+                let coefficient = characterisation.coefficient_in(
+                    object,
+                    &requester.name,
+                    &requester.endpoint,
+                    region,
+                );
+                let transactions = requester
+                    .transactions_per_second
+                    .map(|rate| rate * window_seconds);
+                // an overlap with no row is the same gap as a row that says unmeasured, and it carries the same command, since a gap nobody wrote down would otherwise add up to nothing.
+                let basis = coefficient.map_or_else(
+                    || Basis::Unmeasured {
+                        remediation: characterise_command(
+                            object,
+                            &requester.name,
+                            &requester.endpoint,
+                        ),
+                    },
+                    |coefficient| coefficient.basis.clone(),
+                );
+                let (low, high) = match (&basis, transactions) {
+                    (Basis::Measured { value }, Some(count)) => {
+                        (Some(value * count), Some(value * count))
+                    }
+                    (
+                        Basis::Borrowed {
+                            minimum, maximum, ..
+                        }
+                        | Basis::Bounded { minimum, maximum }
+                        | Basis::Mean {
+                            minimum, maximum, ..
+                        },
+                        Some(count),
+                    ) => (Some(minimum * count), Some(maximum * count)),
+                    _ => (None, None),
+                };
+                if let (Some(low), Some(high)) = (low, high) {
+                    low_total += low;
+                    high_total += high;
                 }
-                (
-                    Basis::Borrowed {
-                        minimum, maximum, ..
-                    },
-                    Some(count),
-                )
-                | (Basis::Bounded { minimum, maximum }, Some(count))
-                | (
-                    Basis::Mean {
-                        minimum, maximum, ..
-                    },
-                    Some(count),
-                ) => (Some(minimum * count), Some(maximum * count)),
-                _ => (None, None),
-            };
-            if let (Some(low), Some(high)) = (low, high) {
-                low_total += low;
-                high_total += high;
+                terms.push(Term {
+                    object: object.clone(),
+                    requester: requester.name.clone(),
+                    endpoint: requester.endpoint.clone(),
+                    region: id,
+                    transactions,
+                    low,
+                    high,
+                    basis,
+                    source: coefficient.and_then(|coefficient| coefficient.source.clone()),
+                });
             }
-            terms.push(Term {
-                object: coefficient.object.clone(),
-                requester: coefficient.requester.clone(),
-                endpoint: coefficient.endpoint.clone(),
-                region,
-                transactions,
-                low,
-                high,
-                basis: coefficient.basis.clone(),
-                source: coefficient.source.clone(),
-            });
         }
     }
 
@@ -357,7 +359,7 @@ mod tests {
     }
 
     #[test]
-    fn a_coefficient_measured_in_another_region_charges_no_term() {
+    fn a_coefficient_measured_in_another_region_leaves_the_overlap_without_a_number() {
         let in_sram1 = vec![Placement::new(
             "stack",
             3072,
@@ -373,7 +375,8 @@ mod tests {
             160_000_000,
         )
         .unwrap();
-        assert!(cost.terms.is_empty(), "{:?}", cost.terms);
+        assert_eq!(cost.terms.len(), 1);
+        assert_eq!((cost.high, cost.unpriced()), (0.0, 1), "{:?}", cost.terms);
 
         let in_sram3 = vec![Placement::new(
             "stack",

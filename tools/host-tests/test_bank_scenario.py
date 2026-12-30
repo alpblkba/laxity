@@ -34,9 +34,9 @@ class TheBankScenarioCarriesTheModelsWindows(unittest.TestCase):
         cls.cells = []
         for buffer, stack, target, descriptors, sweep, point in re.findall(
                 r"^bank \d+ (\d) (\d) ([1-4]) (\d) (\d) (\d)$", SCENARIO.read_text(), re.M):
-            channels, xacts, period = cls.shapes[int(sweep)][1][int(point) - 1]
+            channels, xacts, period, width = cls.shapes[int(sweep)][1][int(point) - 1]
             cls.cells.append({"buffer": buffer, "stack": stack, "aggressor": target, "descriptors": descriptors, "point": int(point),
-                              "channels": channels, "xacts_per_block": xacts, "period_cyc": period, "loads": 8192})
+                              "channels": channels, "xacts_per_block": xacts, "width": width, "period_cyc": period, "loads": 8192})
 
     @classmethod
     def tearDownClass(cls):

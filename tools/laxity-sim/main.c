@@ -368,28 +368,34 @@ static bool bank_records(simulator_t *simulator, const uint32_t *values)
     const uint32_t descriptors = values[4], sweep = values[5], point = values[6];
     const bank_program_t program = { bank_read_loop, BANK_READ_LOOP_LENGTH,
                                      LAXITY_SIM_READ_LOADS / BANK_READ_LOOP_LOADS };
-    bank_requester_t requester = {0};
+    bank_channel_t channel = {0};
+    uint32_t channels = 0u;
 
     if (count == 0u || buffer > BANK_COUNT || stack > BANK_COUNT || target > BANK_COUNT ||
         descriptors > BANK_COUNT) {
         return false;
     }
     // point 0 is the aggressor off in every sweep, so a target without a point or a point without a target contradicts itself.
-    if (target == 0u ? point != 0u : !laxity_sim_sweep_point(sweep, point, &requester)) {
+    if (target == 0u) {
+        if (point != 0u) { return false; }
+    } else if ((channels = laxity_sim_sweep_point(sweep, point, &channel)) == 0u) {
         return false;
     }
-    // with the aggressor off no block runs, so the data region is only there to be a legal one.
-    const uint8_t region[BANK_OBJECTS] = {
-        [BANK_STACK] = (uint8_t)stack, [BANK_BUFFER] = (uint8_t)buffer,
-        [BANK_DATA] = (uint8_t)(target == 0u ? buffer : target), [BANK_DESCRIPTORS] = (uint8_t)descriptors,
-    };
+    channel.source = channel.destination = (uint8_t)target;
+    channel.descriptors = (uint8_t)descriptors;
+    const uint8_t region[BANK_OBJECTS] = { [BANK_STACK] = (uint8_t)stack, [BANK_BUFFER] = (uint8_t)buffer };
     for (uint32_t i = 0u; i < count; ++i) {
-        const bool is_triggered = requester.period_cyc != 0u && requester.period_cyc != BANK_ARMED;
-        const uint32_t phase = is_triggered ? random_u32(simulator) % requester.period_cyc : 0u;
-        bank_result_t result;
-        if (!bank_run(&program, &requester, region, phase, BANK_RULES, &result) ||
-            result.window_cyc > UINT32_MAX ||
-            !push_one(simulator, buffer, target, point, (uint32_t)result.window_cyc, 0u, true)) {
+        const bool is_triggered = channel.period_cyc != 0u && channel.period_cyc != BANK_ARMED;
+        const uint32_t phase = is_triggered ? random_u32(simulator) % channel.period_cyc : 0u;
+        static bank_machine_t machine;
+        bank_window_t window;
+
+        bank_open(&machine, BANK_RULES);
+        for (uint32_t c = 0u; c < channels; ++c) {
+            if (!bank_channel_set(&machine, LAXITY_SIM_STRESS_CHANNEL + c, &channel, phase)) { return false; }
+        }
+        if (!bank_window(&machine, &program, region, NULL, UINT32_MAX, &window) ||
+            !push_one(simulator, buffer, target, point, (uint32_t)window.window_cyc, 0u, true)) {
             return false;
         }
         if ((((i + 1u) % LAXITY_SIM_BANK_BATCH) == 0u || i + 1u == count) && !drain_all(simulator)) {

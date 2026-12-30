@@ -354,7 +354,6 @@ dependencies = [
  "laxity-core",
  "laxity-telemetry",
  "laxity-tui",
- "serialport",
 ]
 
 [[package]]

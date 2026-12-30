@@ -1,10 +1,65 @@
-# Virtual target
+# Working without the board
 
-`laxity-sim` runs the production `runtime/telemetry.c` ring, sequence numbering, header generation, framing and CRC on a host. Only the record producer is synthetic. Most actions replay checked-in telemetry patterns for host development. The `bank` action instead computes its windows with a cycle-level model of one bank arbiter, one DMA requester and the firmware's read loop.
+The programs in this directory stand in for the STM32U585: a cycle-level model of its SRAM banks and GPDMA1, a virtual board around that model, a serial port that behaves like the board's, and a simulator of telemetry streams. One command runs their checks and prints what they can answer:
 
-`exam.py` compares that model with the 226 recorded read loop points that carry traffic. On the 122 whose data shares a bank with the loop's stack or buffer, the error of the added cycles is 1.4% at the median, 3.7% at the 90th percentile and 12.2% at worst. One of the arbitration rules was chosen with all of these points in view, so the figures describe a fit to the recorded points rather than a prediction for others.
+```sh
+./tools/testbed.sh
+```
 
-The model does not cover the inference, whose access sequence is under ST's licence, or a second requester. The descriptor term is a known limit: on the 66 points where only the descriptor page shares a bank, the error is 9.3% at the median and 34.1% at worst, and for a victim that rarely accesses that bank it reaches 28.9%. Where nothing shares a bank the board still measures 2 to 67 cycles and the model gives none. Every window and cost it produces is `SIMULATED` and stays out of `profiles/` and `results/raw/`.
+Its last part is the list this file is about. Each line names its evidence, and its figures are read out of the run that just finished, so the list and not this file is the place to look up a number. A line whose check did not run says `NOT_RUN` with the reason. Logs stay in `build/testbed/`.
+
+Every window and cost produced here is `SIMULATED` and stays out of `profiles/` and `results/raw/`.
+
+## What it can answer
+
+The evidence is one of three kinds, and they do not carry the same weight.
+
+| Question | Program | Evidence |
+| --- | --- | --- |
+| What DMA data costs the read loop when it shares a bank with the loop's stack or buffer | `exam.py` | recorded captures |
+| What a second channel adds in the same bank | `exam.py` | recorded captures |
+| How often a window misses the periodic interrupt | `vboard_test.c` | a recorded capture |
+| What the descriptor page alone costs a victim that accesses memory about as often as the inference | `exam.py` | a synthetic stream, compared with captures |
+| What restarting the trigger timer does to the spread of the windows | `vboard_test.c` | a synthetic stream |
+| Whether runtime code notices a fault on the board | `probe_test.c` | the model's word alone |
+| Whether the audit's high end holds at the points it was derived from | `closed_loop.py` | the model's word alone |
+| Whether `laxity console` and the viewer work against a port | `virtual_board_test.py` | the model's word alone |
+
+One arbitration rule was chosen with all the recorded points of one channel in view, and the write latency of the DMA was chosen on one of the twelve points with two channels. The figures on those points describe a fit. The other eleven points with two channels took part in no choice.
+
+## What it cannot answer
+
+The inference is not modelled, because its access sequence is under ST's licence. The synthetic streams are pseudo-random, are tuned to two of its measured costs at one rate, and stand for nothing else about it.
+
+The descriptor page beside the read loop is a known limit: the model is much further off there than for data. Traffic in a bank the victim does not use costs a few cycles on the board and none in the model.
+
+`closed_loop.py` also asks the audit about rates between the sweep points, blocks of 1 to 256 transactions, and two channels in one bank. Some of these cost more than the high end the audit prints. They are listed in `KNOWN_ABOVE` in that file by overlap, channels, block length and rate band, with the worst ratio, and a case that is not on the list fails the check. No capture has a block shorter than 32 transactions, so what the table says about shorter ones is the model's word alone.
+
+`probe_test.c` lists one fault it cannot see. When a channel at 800 kHz shares a bank with the stack it already loses triggers, so a doubled rate moves the same blocks.
+
+## The virtual board's serial port
+
+`virtual_board` opens a pseudo terminal, prints its path, and answers there until it is stopped:
+
+```sh
+./tools/laxity-sim/build.sh
+./build/laxity-sim/virtual_board
+```
+
+In another terminal, with the path it printed:
+
+```sh
+LAXITY_PORT=/dev/ttys004 laxity console roXa
+LAXITY_PORT=/dev/ttys004 laxity tui --serial
+```
+
+It sends framed telemetry from `runtime/telemetry.c` at 50 passes per second and the firmware's status lines once a second. It honours the keys for the read loop, the sweeps, the regions of the data, the buffer, the stack and the descriptor page, the footprints, the load counts and the held second channel. The held channel has no buffers in SRAM4, so `M` and `d` exclude each other. Any other key changes nothing, and `laxity console` reports it as not confirmed. The header frame marks the stream as simulated, and the `infer` line carries no verdict. `tools/stm32/capture.sh` refuses a pseudo terminal, so such a stream cannot become a capture.
+
+The model prices a bank and not an address, so a stride or a footprint changes which registers would be written and how many loads run, and nothing else.
+
+## Telemetry scenarios
+
+`laxity-sim` runs the production `runtime/telemetry.c` ring, sequence numbering, header generation, framing and CRC on a host. Only the record producer is synthetic. Most actions replay checked-in telemetry patterns for host development, and the `bank` action computes its windows with the bank model.
 
 Build and stream a scenario from the repository root:
 
@@ -20,7 +75,7 @@ Use `--output PATH` instead of UDP, or use both destinations together. An output
 
 The STM32-derived scenarios use the medians in `RESULTS.md`. Their constant samples preserve those measured values without presenting a synthetic distribution as measured data. The `jitter` field is available for deterministic visual testing, and the same scenario plus seed produces identical bytes.
 
-## Scenario format
+### Scenario format
 
 Header fields have a fixed order so malformed scenarios fail before their first action:
 
@@ -58,18 +113,6 @@ bank COUNT BUFFER STACK TARGET DESCRIPTORS SWEEP POINT
 
 ## Checks
 
-Run the host-only checks without an STM32 SDK or board:
+`tools/laxity-sim/test.sh` builds the simulator with the production telemetry implementation, parses every checked-in scenario with `tools/telemetry_parse.py`, verifies cell medians, exercises CRC, gap, drop, wrap and metadata behaviour, compares file and UDP bytes, and proves seeded jitter is deterministic. It also runs the bank model's unit tests and the exam.
 
-```sh
-./tools/laxity-sim/test.sh
-```
-
-The checks compile the production telemetry implementation into the simulator, parse every checked-in scenario with `tools/telemetry_parse.py`, verify measured cell medians, exercise CRC, gap, drop, wrap and metadata behaviour, compare file and UDP bytes, and prove seeded jitter is deterministic. They also run the bank model's unit tests and the exam.
-
-A change to the cost model, meaning the audit's pricing, the rounding of coefficient ranges or the bank model itself, has to pass the closed loop:
-
-```sh
-python3 tools/laxity-sim/closed_loop.py
-```
-
-It derives a coefficient range from the model, writes a project with it, runs `laxity audit` on 135 placements and rates, and fails when a placement's simulated cost is above the high end the audit prints. `tools/host-tests/run.sh` runs it too.
+[platform/host/README.md](../../platform/host/README.md) says which command a change has to pass.

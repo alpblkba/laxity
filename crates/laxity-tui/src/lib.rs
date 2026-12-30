@@ -42,10 +42,10 @@ use ratatui::{
     widgets::{Block, BorderType, Borders, Cell, Paragraph, Row, Table, Wrap},
     DefaultTerminal, Frame,
 };
-use serialport::{DataBits, FlowControl, Parity, SerialPort, StopBits};
+use serialport::SerialPort;
 use tachyonfx::{fx, EffectManager, Interpolation};
 
-use laxity_telemetry::find_serial_port;
+use laxity_telemetry::{find_serial_port, open_serial_port};
 
 use audit::AuditModel;
 use experiment::{
@@ -232,14 +232,7 @@ impl Input {
                     }
                 };
                 let label = format!("serial {} · 921600 8N1", path.display());
-                match serialport::new(path.to_string_lossy(), 921_600)
-                    .data_bits(DataBits::Eight)
-                    .parity(Parity::None)
-                    .stop_bits(StopBits::One)
-                    .flow_control(FlowControl::None)
-                    .timeout(Duration::from_millis(2))
-                    .open()
-                {
+                match open_serial_port(&path, Duration::from_millis(2)) {
                     Ok(port) => Self::Serial { port, path },
                     Err(error) => Self::Broken {
                         label,

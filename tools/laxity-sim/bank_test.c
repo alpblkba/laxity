@@ -1,8 +1,9 @@
-// small cases of bank.c whose answers are worked out by hand beside each assertion.
+// small cases of bank.c whose answers are worked out by hand beside each assertion, and random ones where two ways of running the model have to agree.
 
 #include "bank.h"
 
 #include <stdio.h>
+#include <string.h>
 
 #define LENGTH(program) ((uint32_t)(sizeof(program) / sizeof((program)[0])))
 #define LDR { BANK_LOAD, BANK_STACK, false }
@@ -11,11 +12,11 @@
 #define USE { BANK_ALU, BANK_STACK, true }
 #define BCC { BANK_BRANCH, BANK_STACK, false }
 
-static const uint8_t s_all_in_sram1[BANK_OBJECTS] = { 1u, 1u, 1u, 1u };
-// the data and the descriptors in SRAM2, the victim in SRAM1.
-static const uint8_t s_apart[BANK_OBJECTS] = { 1u, 1u, 2u, 2u };
-static const bank_requester_t s_none = { 0u, 0u, 0u };
-static const bank_requester_t s_ungated = { 64u, 1u, 0u };
+// xacts per block, period, FIFO, descriptor words, source, destination and descriptors.
+#define UNGATED_IN_SRAM1 { 64u, 0u, 8u, 8u, 1u, 1u, 1u }
+
+static const uint8_t s_sram1[BANK_OBJECTS] = { 1u, 1u };
+static bank_machine_t s_machine;
 static int s_failures;
 
 static void check(const char *what, uint64_t got, uint64_t want)
@@ -27,95 +28,228 @@ static void check(const char *what, uint64_t got, uint64_t want)
     }
 }
 
-static bank_result_t run(const bank_instr_t *instr, uint32_t length, uint32_t iterations,
-                         const bank_requester_t *requester, const uint8_t *region, unsigned rules)
+// the victim in SRAM1 beside count channels that all start in cycle 0.
+static bank_window_t run(const bank_instr_t *instr, uint32_t length, uint32_t iterations,
+                         const bank_channel_t *channels, unsigned count, unsigned rules)
 {
     const bank_program_t program = { instr, length, iterations };
-    bank_result_t result = {0};
-    if (!bank_run(&program, requester, region, 0u, rules, &result)) {
-        fprintf(stderr, "FAIL a legal configuration was refused\n");
-        s_failures++;
+    bank_window_t window = {0};
+
+    bank_open(&s_machine, rules);
+    for (unsigned i = 0u; i < count; ++i) {
+        check("a legal channel is taken", bank_channel_set(&s_machine, i, &channels[i], 0u), true);
     }
-    return result;
+    check("a legal window is run", bank_window(&s_machine, &program, s_sram1, NULL, BANK_NEVER, &window), true);
+    return window;
 }
 
-int main(void)
+static uint64_t blocks(void)
 {
+    uint64_t sum = 0u;
+    for (unsigned i = 0u; i < BANK_CHANNELS; ++i) { sum += s_machine.channel[i].blocks; }
+    return sum;
+}
+
+// the cycles one block takes with the CPU asleep, from the first cycle to the one that writes the last word.
+static uint64_t alone(bank_channel_t channel)
+{
+    bank_open(&s_machine, BANK_RULES);
+    check("a legal channel is taken", bank_channel_set(&s_machine, 0u, &channel, 0u), true);
+    while (s_machine.channel[0].blocks == 0u) { bank_sleep(&s_machine, s_machine.now + 1u, NULL, false); }
+    return s_machine.now + 1u;
+}
+
+static void the_cpu_against_one_channel(void)
+{
+    const bank_channel_t ungated = UNGATED_IN_SRAM1;
     const bank_instr_t plain[] = { LDR, USE, STR, ALU, BCC };
     const bank_instr_t one_load[] = { LDR };
     const bank_instr_t two_loads[] = { LDR, LDR };
     const bank_instr_t store_load[] = { STR, LDR };
     const bank_instr_t store_alu_load[] = { STR, ALU, LDR };
     const bank_instr_t load_alu_load[] = { LDR, ALU, LDR };
-    const bank_instr_t alu[] = { ALU };
-    const bank_instr_t late_loads[] = { ALU, ALU, ALU, ALU, ALU, ALU, ALU, ALU, ALU, ALU, ALU, ALU, LDR, LDR };
-    bank_result_t r;
+    const bank_instr_t late_loads[] = { ALU, ALU, ALU, ALU, ALU, ALU, ALU, ALU, ALU, ALU, ALU, ALU, ALU, LDR, LDR };
+    bank_window_t w;
 
     // five instructions, one more for the use of the load and one more for the taken branch.
-    check("uncontended", run(plain, LENGTH(plain), 1u, &s_none, s_all_in_sram1, BANK_RULES).window_cyc, 7u);
-    check("uncontended, ten times", run(plain, LENGTH(plain), 10u, &s_none, s_all_in_sram1, BANK_RULES).window_cyc, 70u);
+    check("uncontended", run(plain, LENGTH(plain), 1u, NULL, 0u, BANK_RULES).window_cyc, 7u);
+    check("uncontended, ten times", run(plain, LENGTH(plain), 10u, NULL, 0u, BANK_RULES).window_cyc, 70u);
 
-    // cycle 0 serves port 0 and issues the load. cycle 1 has all three asking and port 1 follows port 0. cycle 2 has the CPU next after port 1, so the bank idles. cycle 3 serves the CPU, and an instruction after the load issues there.
-    r = run(one_load, 1u, 1u, &s_ungated, s_all_in_sram1, BANK_RULES);
-    check("one load against a block", r.window_cyc, 3u);
-    check("one load waited in cycles 1 and 2", r.cpu_wait_cyc[0], 2u);
-    // the same without the idle cycle is served in cycle 2.
-    check("one load, no idle cycle", run(one_load, 1u, 1u, &s_ungated, s_all_in_sram1, BANK_KEEP_GRANT).window_cyc, 2u);
+    // cycle 0 serves a read and issues the load. in cycle 1 the CPU follows port 0, so the bank idles, and nothing can be written before cycle 4. cycle 2 serves the CPU, and an instruction after the load issues there.
+    w = run(one_load, 1u, 1u, &ungated, 1u, BANK_RULES);
+    check("one load against a block", w.window_cyc, 2u);
+    check("one load waited in cycle 1", w.cpu_wait_cyc[0], 1u);
+    check("one load, no idle cycle", run(one_load, 1u, 1u, &ungated, 1u, BANK_KEEP_GRANT).window_cyc, 1u);
 
-    // the second load issues in cycle 3, asks in cycle 4 right after the CPU was served, and keeps the bank.
-    check("two adjacent loads", run(two_loads, 2u, 1u, &s_ungated, s_all_in_sram1, BANK_RULES).window_cyc, 4u);
-    // without the kept grant cycle 4 serves port 0, cycle 5 port 1, cycle 6 idles and cycle 7 serves the second load.
-    check("two adjacent loads, no kept grant", run(two_loads, 2u, 1u, &s_ungated, s_all_in_sram1, BANK_IDLE_CYCLE).window_cyc, 7u);
+    // the second load issues in cycle 2, asks in cycle 3 right after the CPU was served, and keeps the bank.
+    check("two adjacent loads", run(two_loads, 2u, 1u, &ungated, 1u, BANK_RULES).window_cyc, 3u);
+    // without the kept grant cycle 3 serves port 0, cycle 4 the first write, cycle 5 idles and cycle 6 serves the second load.
+    check("two adjacent loads, no kept grant", run(two_loads, 2u, 1u, &ungated, 1u, BANK_IDLE_CYCLE).window_cyc, 6u);
 
-    // the store's beat is served in cycle 3 like the load's above. the load behind it cannot issue before that, asks in cycle 4 and keeps the bank.
-    r = run(store_load, 2u, 1u, &s_ungated, s_all_in_sram1, BANK_RULES);
-    check("a store and a load", r.window_cyc, 4u);
-    check("a store and a load waited", r.cpu_wait_cyc[0], 2u);
+    // the store's beat is served in cycle 2 like the load's above. the load behind it cannot issue before that, asks in cycle 3 and keeps the bank.
+    w = run(store_load, 2u, 1u, &ungated, 1u, BANK_RULES);
+    check("a store and a load", w.window_cyc, 3u);
+    check("a store and a load waited", w.cpu_wait_cyc[0], 1u);
     // the ALU instruction issues in cycle 1 while the store waits, so it costs nothing.
-    check("a store does not hold an ALU instruction", run(store_alu_load, 3u, 1u, &s_ungated, s_all_in_sram1, BANK_RULES).window_cyc, 4u);
-    // a load does hold it, to cycle 3. the second load issues in cycle 4 and asks in cycle 5, after port 0 was served in cycle 4. cycle 5 serves port 1, cycle 6 idles and cycle 7 serves the load.
-    check("a load holds an ALU instruction", run(load_alu_load, 3u, 1u, &s_ungated, s_all_in_sram1, BANK_RULES).window_cyc, 7u);
+    check("a store does not hold an ALU instruction", run(store_alu_load, 3u, 1u, &ungated, 1u, BANK_RULES).window_cyc, 3u);
+    // a load does hold it, to cycle 2. the second load issues in cycle 3 and asks in cycle 4, after port 0 was served in cycle 3. cycle 4 serves the first write, cycle 5 idles and cycle 6 serves the load.
+    check("a load holds an ALU instruction", run(load_alu_load, 3u, 1u, &ungated, 1u, BANK_RULES).window_cyc, 6u);
 
-    // a block of one word ends its data in cycle 1 and its descriptor in cycle 9. the first load issues in cycle 12 and asks in cycle 13, where the bank still belongs to port 1 and idles once. it is served in cycle 14, and the second load asks in cycle 15 and pays nothing.
-    check("a load long after a block", run(late_loads, LENGTH(late_loads), 1u, &(bank_requester_t){ 1u, 1u, 1000u }, s_all_in_sram1, BANK_RULES).window_cyc, 15u);
-    check("a load long after a block, no idle cycle", run(late_loads, LENGTH(late_loads), 1u, &(bank_requester_t){ 1u, 1u, 1000u }, s_all_in_sram1, BANK_KEEP_GRANT).window_cyc, 14u);
+    // a block of one word is read in cycle 0 and written in cycle 4, and its descriptor ends in cycle 12. the first load issues in cycle 13 and asks in cycle 14, where the bank still belongs to port 1 and idles once. it is served in cycle 15, and the second load asks in cycle 16 and pays nothing.
+    const bank_channel_t one_word = { 1u, 1000u, 8u, 8u, 1u, 1u, 1u };
+    check("a load long after a block", run(late_loads, LENGTH(late_loads), 1u, &one_word, 1u, BANK_RULES).window_cyc, 16u);
+    check("a load long after a block, no idle cycle", run(late_loads, LENGTH(late_loads), 1u, &one_word, 1u, BANK_KEEP_GRANT).window_cyc, 15u);
 
-    r = run(plain, LENGTH(plain), 10u, &s_ungated, s_apart, BANK_RULES);
-    check("a block in another bank costs nothing", r.window_cyc, 70u);
-    check("and the CPU never waits for it", r.cpu_wait_cyc[0] + r.cpu_wait_cyc[1], 0u);
-
-    // a block of four words takes 8 cycles of data and 8 of descriptor, so the channel is busy in cycles 0 to 15. the trigger at 10 is remembered and starts the second block at 16, which is busy to 31. the trigger at 20 is remembered for cycle 32 and the one at 30 is lost. last words are written in cycles 7, 23 and 39.
-    r = run(alu, 1u, 41u, &(bank_requester_t){ 4u, 1u, 10u }, s_apart, BANK_RULES);
-    check("blocks from remembered triggers", r.blocks, 3u);
-    check("triggers lost", r.triggers_lost, 1u);
-    // at a period of 20 no trigger finds the channel busy, and blocks end in cycles 7, 27 and 47.
-    r = run(alu, 1u, 41u, &(bank_requester_t){ 4u, 1u, 20u }, s_apart, BANK_RULES);
-    check("blocks at a period that fits", r.blocks, 2u);
-    check("no trigger lost at a period that fits", r.triggers_lost, 0u);
-    // two channels run one after another on one trigger, so blocks end in cycles 7 and 23.
-    r = run(alu, 1u, 41u, &(bank_requester_t){ 4u, 2u, 1000u }, s_apart, BANK_RULES);
-    check("two channels on one trigger", r.blocks, 2u);
-
-    // one bank serves one read and one write per transaction, which is 2.001 cycles per transaction on the board in SRAM2 and SRAM4.
-    check("the DMA alone", run(NULL, 0u, 0u, &(bank_requester_t){ 1024u, 1u, 0u }, s_all_in_sram1, BANK_RULES).window_cyc, 2048u);
-    // a channel that is armed and never triggered moves nothing.
-    r = run(one_load, 1u, 10u, &(bank_requester_t){ 64u, 1u, BANK_ARMED }, s_all_in_sram1, BANK_RULES);
-    check("an armed channel", r.window_cyc, 10u);
-    check("an armed channel completes no block", r.blocks, 0u);
+    const bank_channel_t apart = { 64u, 0u, 8u, 8u, 2u, 2u, 2u };
+    w = run(plain, LENGTH(plain), 10u, &apart, 1u, BANK_RULES);
+    check("a block in another bank costs nothing", w.window_cyc, 70u);
+    check("and the CPU never waits for it", w.cpu_wait_cyc[0] + w.cpu_wait_cyc[1], 0u);
 
     // 78 instructions, 26 uses of a load and one taken branch.
-    r = run(bank_read_loop, BANK_READ_LOOP_LENGTH, 1024u, &s_none, s_all_in_sram1, BANK_RULES);
-    check("1024 iterations of the read loop", r.window_cyc, 107520u);
+    check("1024 iterations of the read loop", run(bank_read_loop, BANK_READ_LOOP_LENGTH, 1024u, NULL, 0u, BANK_RULES).window_cyc, 107520u);
+}
 
-    {
-        const bank_program_t program = { one_load, 1u, 1u };
-        const uint8_t outside[BANK_OBJECTS] = { 1u, 5u, 1u, 1u };
-        bank_result_t untouched = { .window_cyc = 9u };
-        check("a region that is not 1 to 4 is refused", bank_run(&program, &s_none, outside, 0u, BANK_RULES, &untouched), false);
-        check("a block of no transactions is refused", bank_run(&program, &(bank_requester_t){ 0u, 1u, 0u }, s_all_in_sram1, 0u, BANK_RULES, &untouched), false);
-        check("a refusal leaves the result alone", untouched.window_cyc, 9u);
+static void channels_and_triggers(void)
+{
+    const bank_instr_t alu[] = { ALU };
+
+    // a block of four words reads in cycles 0 to 3, writes in 4 to 7 and fetches eight words in 8 to 15, so the channel is busy in cycles 0 to 15. the trigger at 10 is remembered and starts the second block at 16, which is busy to 31. the trigger at 20 is remembered for cycle 32 and the one at 30 is lost. last words are written in cycles 7, 23 and 39.
+    (void)run(alu, 1u, 41u, &(bank_channel_t){ 4u, 10u, 8u, 8u, 2u, 2u, 2u }, 1u, BANK_RULES);
+    check("blocks from remembered triggers", blocks(), 3u);
+    check("triggers lost", s_machine.channel[0].triggers_lost, 1u);
+    // at a period of 20 no trigger finds the channel busy, and blocks end in cycles 7, 27 and 47.
+    (void)run(alu, 1u, 41u, &(bank_channel_t){ 4u, 20u, 8u, 8u, 2u, 2u, 2u }, 1u, BANK_RULES);
+    check("blocks at a period that fits", blocks(), 2u);
+    check("no trigger lost at a period that fits", s_machine.channel[0].triggers_lost, 0u);
+
+    // two channels released together share both ports. port 0 reads A, B, A and B in cycles 0 to 3. from cycle 4 the ports take turns in the bank, port 1 first, so writes fall in cycles 4, 6, 8, 10, 12 and reads in 5, 7, 9, 11, and the last three writes follow in 13, 14 and 15. A ends in cycle 14 and B in cycle 15.
+    const bank_channel_t two[] = { { 4u, 1000u, 8u, 8u, 2u, 2u, 2u }, { 4u, 1000u, 8u, 8u, 2u, 2u, 2u } };
+    (void)run(alu, 1u, 13u, two, 2u, BANK_RULES);
+    check("neither of two channels has ended in cycle 13", blocks(), 0u);
+    (void)run(alu, 1u, 14u, two, 2u, BANK_RULES);
+    check("the first of two channels ends in cycle 14", blocks(), 1u);
+    (void)run(alu, 1u, 15u, two, 2u, BANK_RULES);
+    check("the second of two channels ends in cycle 15", blocks(), 2u);
+
+    // one bank serves one read and one write per transaction, which is 2.001 cycles per transaction on the board in SRAM2 and SRAM4. the four words read before the first write leave the last writes with nothing to wait for.
+    check("the DMA alone in one bank", alone((bank_channel_t){ 1024u, 1000u, 8u, 8u, 1u, 1u, 1u }), 2048u);
+    // across two banks a word is read every cycle and written four cycles later.
+    check("the DMA alone across two banks", alone((bank_channel_t){ 64u, 1000u, 8u, 8u, 1u, 2u, 1u }), 68u);
+    // with a FIFO of two words the pair read in cycles 0 and 1 is written in 4 and 6, with the next read in between, and every pair after it takes five cycles more. the fourth pair ends in cycle 21.
+    check("a FIFO of two words", alone((bank_channel_t){ 8u, 1000u, 2u, 6u, 1u, 1u, 1u }), 22u);
+
+    // a channel that is armed and never triggered moves nothing.
+    const bank_instr_t one_load[] = { LDR };
+    const bank_channel_t armed = { 64u, BANK_ARMED, 8u, 8u, 1u, 1u, 1u };
+    check("an armed channel", run(one_load, 1u, 10u, &armed, 1u, BANK_RULES).window_cyc, 10u);
+    check("an armed channel completes no block", blocks(), 0u);
+}
+
+static void refusals(void)
+{
+    const bank_instr_t one_load[] = { LDR };
+    const bank_program_t program = { one_load, 1u, 1u };
+    bank_window_t untouched = { .window_cyc = 9u };
+    const bank_channel_t bad[] = {
+        { 0u, 1u, 8u, 8u, 1u, 1u, 1u }, { 1u, 1u, 0u, 8u, 1u, 1u, 1u }, { 1u, 1u, 33u, 8u, 1u, 1u, 1u },
+        { 1u, 1u, 8u, 0u, 1u, 1u, 1u }, { 1u, 1u, 8u, 8u, 0u, 1u, 1u }, { 1u, 1u, 8u, 8u, 1u, 5u, 1u },
+        { 1u, 1u, 8u, 8u, 1u, 1u, 5u },
+    };
+
+    bank_open(&s_machine, BANK_RULES);
+    for (unsigned i = 0u; i < sizeof bad / sizeof bad[0]; ++i) {
+        check("an illegal channel is refused", bank_channel_set(&s_machine, 0u, &bad[i], 0u), false);
     }
+    check("a channel the model does not have is refused", bank_channel_set(&s_machine, BANK_CHANNELS, NULL, 0u), false);
+    check("a region that is not 1 to 4 is refused", bank_window(&s_machine, &program, (const uint8_t[]){ 1u, 5u }, NULL, BANK_NEVER, &untouched), false);
+    check("a program of nothing is refused", bank_window(&s_machine, &(bank_program_t){ one_load, 0u, 1u }, s_sram1, NULL, BANK_NEVER, &untouched), false);
+    check("a refusal leaves the result alone", untouched.window_cyc, 9u);
+}
 
+static uint32_t s_random = 1u;
+
+static uint32_t below(uint32_t limit)
+{
+    s_random ^= s_random << 13;
+    s_random ^= s_random >> 17;
+    s_random ^= s_random << 5;
+    return s_random % limit;
+}
+
+// what a handler saw, folded into one number so that the order and the clock of every call count.
+typedef struct {
+    bank_machine_t machine;
+    bank_interrupts_t interrupts;
+    uint32_t alarm_every, cost;
+    uint64_t calls, seen;
+} sleeper_t;
+
+static uint32_t take(void *context)
+{
+    sleeper_t *s = context;
+    const uint32_t ended = s->machine.channels_completed & s->interrupts.channels;
+    s->calls++;
+    s->seen = (s->seen ^ s->machine.now ^ ((uint64_t)ended << 40)) * 1099511628211u;
+    s->machine.channels_completed &= ~ended;
+    if (s->machine.now >= s->interrupts.alarm_cyc) { s->interrupts.alarm_cyc += s->alarm_every; }
+    return s->cost;
+}
+
+// a sleep that skips what repeats has to end where stepping through the same sleep ends, after a window that leaves blocks in flight.
+static void a_skipped_sleep_equals_a_stepped_one(uint32_t configurations)
+{
+    static sleeper_t stepped, skipped;
+    uint32_t differ = 0u;
+
+    for (uint32_t n = 0u; n < configurations; ++n) {
+        const bank_program_t program = { bank_read_loop, BANK_READ_LOOP_LENGTH, 1u + below(20u) };
+        const uint8_t region[BANK_OBJECTS] = { (uint8_t)(1u + below(4u)), (uint8_t)(1u + below(4u)) };
+        const uint32_t channels = below(4u);
+        bank_window_t window;
+
+        memset(&stepped, 0, sizeof stepped);
+        bank_open(&stepped.machine, BANK_RULES);
+        for (uint32_t i = 0u; i < channels; ++i) {
+            const bank_channel_t c = {
+                1u + below(100u), below(4u) == 0u ? 0u : 10u + below(400u) * 10u, (uint8_t)(1u + below(32u)), (uint8_t)(1u + below(8u)),
+                (uint8_t)(1u + below(4u)), (uint8_t)(1u + below(4u)), (uint8_t)(1u + below(4u)),
+            };
+            check("a legal channel is taken", bank_channel_set(&stepped.machine, below(BANK_CHANNELS), &c, below(500u)), true);
+        }
+        check("a legal window is run", bank_window(&stepped.machine, &program, region, NULL, BANK_NEVER, &window), true);
+        stepped.alarm_every = 100u + below(5000u);
+        stepped.cost = below(90u);
+        stepped.interrupts = (bank_interrupts_t){
+            .channels = below(3u) == 0u ? 0u : below(1u << BANK_CHANNELS),
+            .alarm_cyc = below(2u) == 0u ? BANK_NEVER : stepped.machine.now + below(3000u), .take = take,
+        };
+        skipped = stepped;
+        stepped.interrupts.context = &stepped;
+        skipped.interrupts.context = &skipped;
+        const uint64_t until = stepped.machine.now + below(100000u);
+        const bool interrupted = below(4u) != 0u;
+        bank_sleep(&stepped.machine, until, interrupted ? &stepped.interrupts : NULL, false);
+        bank_sleep(&skipped.machine, until, interrupted ? &skipped.interrupts : NULL, true);
+
+        bool same = stepped.machine.now == skipped.machine.now && stepped.calls == skipped.calls && stepped.seen == skipped.seen &&
+                    stepped.machine.channels_completed == skipped.machine.channels_completed &&
+                    stepped.interrupts.alarm_cyc == skipped.interrupts.alarm_cyc &&
+                    bank_same_state(&stepped.machine, &skipped.machine);
+        for (unsigned id = 0u; id < BANK_CHANNELS; ++id) {
+            const bank_channel_state_t *a = &stepped.machine.channel[id], *b = &skipped.machine.channel[id];
+            same = same && a->blocks == b->blocks && a->xacts == b->xacts && a->triggers_lost == b->triggers_lost;
+        }
+        if (!same) { differ++; }
+    }
+    check("random sleeps that end differently when skipped", differ, 0u);
+}
+
+int main(void)
+{
+    the_cpu_against_one_channel();
+    channels_and_triggers();
+    refusals();
+    a_skipped_sleep_equals_a_stepped_one(3000u);
     if (s_failures == 0) { puts("bank model tests ok"); }
     return s_failures == 0 ? 0 : 1;
 }

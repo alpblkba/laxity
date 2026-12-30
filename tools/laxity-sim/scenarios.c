@@ -36,17 +36,8 @@ const qos_placement_t *laxity_sim_placements(const char *name, uint8_t *count)
     return NULL;
 }
 
-#define LAXITY_SWEEPS    8u
-#define SWEEP_MAX_POINTS 6u
-#define SWEEP_CLOCK_HZ   160000000u
-#define QOS_STRESS_TRIGGER_ARMED 0xFFFFFFFFu
-
-// a copy of the firmware's table in the firmware's own syntax, so that tools/host-tests/test_bank_scenario.py reads both with one parser and fails when they differ. each point is channels, bytes per transaction, bytes per block, stride and trigger rate.
-static const struct {
-  const char *name;
-  uint8_t points;
-  struct { uint8_t channels; uint8_t width; uint32_t block_bytes; uint32_t stride; uint32_t trigger_hz; } pt[SWEEP_MAX_POINTS];
-} laxity_sweeps[LAXITY_SWEEPS] = {
+// in the firmware's own syntax, so that tools/host-tests/test_bank_scenario.py reads both tables with one parser and fails when they differ.
+const laxity_sim_sweep_t laxity_sweeps[LAXITY_SWEEPS] = {
   { "bw", 5, {
       { 1u, 4u, 256u, 0u,  50000u },
       { 1u, 4u, 256u, 0u, 100000u },
@@ -94,15 +85,19 @@ static const struct {
   { "none", 0, { { 0u, 0u, 0u, 0u, 0u } } },
 };
 
-bool laxity_sim_sweep_point(uint32_t sweep, uint32_t point, bank_requester_t *requester)
+uint32_t laxity_sim_sweep_point(uint32_t sweep, uint32_t point, bank_channel_t *channel)
 {
     if (sweep >= LAXITY_SWEEPS || point < 1u || point > laxity_sweeps[sweep].points) {
-        return false;
+        return 0u;
     }
     const uint32_t hz = laxity_sweeps[sweep].pt[point - 1u].trigger_hz;
-    requester->channels = laxity_sweeps[sweep].pt[point - 1u].channels;
-    requester->xacts_per_block = laxity_sweeps[sweep].pt[point - 1u].block_bytes /
-                                 laxity_sweeps[sweep].pt[point - 1u].width;
-    requester->period_cyc = hz == QOS_STRESS_TRIGGER_ARMED ? BANK_ARMED : hz == 0u ? 0u : SWEEP_CLOCK_HZ / hz;
-    return true;
+    const uint32_t width = laxity_sweeps[sweep].pt[point - 1u].width;
+    *channel = (bank_channel_t){
+        .xacts_per_block = laxity_sweeps[sweep].pt[point - 1u].block_bytes / width,
+        .period_cyc = hz == QOS_STRESS_TRIGGER_ARMED ? BANK_ARMED : hz == 0u ? 0u : LAXITY_SIM_CLOCK_HZ / hz,
+        // channels 12 to 15 have a FIFO of 32 bytes, and a 2D node is eight words.
+        .fifo_xacts = (uint8_t)(32u / width),
+        .descriptor_words = 8u,
+    };
+    return laxity_sweeps[sweep].pt[point - 1u].channels;
 }

@@ -1,7 +1,13 @@
 //! finding the board's serial port among the ones the host lists.
 
-use serialport::{SerialPortInfo, SerialPortType};
-use std::{env, path::PathBuf};
+use serialport::{
+    DataBits, FlowControl, Parity, SerialPort, SerialPortInfo, SerialPortType, StopBits,
+};
+use std::{
+    env,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 /// the board's virtual COM port, resolved the one way this tree resolves it.
 ///
@@ -17,6 +23,22 @@ pub fn find_serial_port() -> Result<PathBuf, String> {
     let ports = serialport::available_ports()
         .map_err(|error| format!("cannot enumerate serial ports: {error}"))?;
     select_stlink_port(ports, wanted_serial.as_deref())
+}
+
+/// open the board's port at 921600 8N1, or the virtual board's pseudo terminal, which has no rate.
+///
+/// macOS refuses to set one there, and serialport skips the call when the rate is 0. pseudo terminals are named /dev/ttysNNN on macOS, and elsewhere they take any rate, so only that name is looked for.
+pub fn open_serial_port(path: &Path, timeout: Duration) -> serialport::Result<Box<dyn SerialPort>> {
+    let device = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let is_pseudo_terminal = device.to_string_lossy().starts_with("/dev/ttys");
+    let rate = if is_pseudo_terminal { 0 } else { 921_600 };
+    serialport::new(path.to_string_lossy(), rate)
+        .data_bits(DataBits::Eight)
+        .parity(Parity::None)
+        .stop_bits(StopBits::One)
+        .flow_control(FlowControl::None)
+        .timeout(timeout)
+        .open()
 }
 
 pub(crate) fn select_stlink_port(
@@ -111,6 +133,22 @@ mod tests {
             PathBuf::from("/dev/cu.usbmodem-b")
         );
         assert!(select_stlink_port(vec![unrelated], Some("missing")).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_pseudo_terminal_opens_and_carries_bytes() {
+        use std::io::{Read, Write};
+        let (mut master, slave) = serialport::TTYPort::pair().unwrap();
+        let path = PathBuf::from(slave.name().unwrap());
+        // the pair holds its own end exclusively, so it is let go before the port is opened by name.
+        drop(slave);
+
+        let mut port = open_serial_port(&path, Duration::from_secs(1)).unwrap();
+        master.write_all(b"LX").unwrap();
+        let mut got = [0; 2];
+        port.read_exact(&mut got).unwrap();
+        assert_eq!(&got, b"LX");
     }
 
     #[test]

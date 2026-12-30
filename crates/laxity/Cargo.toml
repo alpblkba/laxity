@@ -13,8 +13,6 @@ laxity-audit = { path = "../laxity-audit" }
 laxity-core = { path = "../laxity-core" }
 laxity-telemetry = { path = "../laxity-telemetry" }
 laxity-tui = { path = "../laxity-tui", optional = true }
-# the same pin crates/laxity-tui carries, so the console writer and the viewer open the port through one version.
-serialport = { version = "=4.10.1", default-features = false }
 
 [features]
 default = ["tui"]

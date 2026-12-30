@@ -391,13 +391,7 @@ pub fn run(args: &[String]) -> Result<Armed, String> {
         .any(|(was, now)| was.key != now.key);
 
     let path = laxity_telemetry::find_serial_port()?;
-    let mut port = serialport::new(path.to_string_lossy(), 921_600)
-        .data_bits(serialport::DataBits::Eight)
-        .parity(serialport::Parity::None)
-        .stop_bits(serialport::StopBits::One)
-        .flow_control(serialport::FlowControl::None)
-        .timeout(Duration::from_millis(200))
-        .open()
+    let mut port = laxity_telemetry::open_serial_port(&path, Duration::from_millis(200))
         .map_err(|error| format!("cannot open {}: {error}", path.display()))?;
 
     let mut out = String::new();
@@ -444,13 +438,7 @@ pub fn run(args: &[String]) -> Result<Armed, String> {
 /// bench/sweeps/descriptor_free_run.sh waits for this before every capture and stops without it, since a board that has stopped classifying is a board whose cycles are still plausible. this matches on the same text the script greps for.
 pub fn await_golden(seconds: u64) -> Result<String, String> {
     let path = laxity_telemetry::find_serial_port()?;
-    let mut port = serialport::new(path.to_string_lossy(), 921_600)
-        .data_bits(serialport::DataBits::Eight)
-        .parity(serialport::Parity::None)
-        .stop_bits(serialport::StopBits::One)
-        .flow_control(serialport::FlowControl::None)
-        .timeout(Duration::from_millis(200))
-        .open()
+    let mut port = laxity_telemetry::open_serial_port(&path, Duration::from_millis(200))
         .map_err(|error| format!("cannot open {}: {error}", path.display()))?;
 
     let started = Instant::now();

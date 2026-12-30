@@ -39,6 +39,12 @@ else
   PORT="$(printf '%s' "$CANDIDATES" | cut -f2)"
 fi
 [ -c "$PORT" ] || { echo "$PORT is not a character device" >&2; exit 1; }
+# tools/laxity-sim/virtual_board.c answers on a pseudo terminal, and nothing SIMULATED may enter results/raw/. macOS names those ttysNNN, and the older kind ttysN, and their major numbers are what a link or another name cannot hide.
+# grep reads to the end rather than stopping at a match with -q, which would end stat with a broken pipe and turn the match into a pass.
+if stat -f %Hr /dev/ttys[0-9]* | grep -x "$(stat -L -f %Hr "$PORT")" >/dev/null; then
+  echo "$PORT is a pseudo terminal and not a board, refusing to capture" >&2
+  exit 1
+fi
 
 [ -f "$ELF" ] || { echo "no build at $ELF, run ./tools/stm32/build.sh first" >&2; exit 1; }
 CC_JSON="$BUILD/compile_commands.json"

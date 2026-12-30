@@ -91,6 +91,12 @@ SELECTIONS = [
 ]
 
 
+def outwards(costs, basis):
+    """the smallest and the largest cost rounded outwards to three decimals, with a bounded row starting at 0."""
+    low = 0.0 if basis == "bounded" else math.floor(min(costs) * 1000) / 1000
+    return low, math.ceil(max(costs) * 1000) / 1000
+
+
 def derive(rows):
     """the filed form of each selection: the smallest and largest cost, rounded outwards to three decimals, with a bounded row starting at 0."""
     out = []
@@ -100,8 +106,7 @@ def derive(rows):
             sys.exit("no point selected for %s x gpdma1.%s" % (obj, endpoint))
         for r in used:
             r["derives"] = True
-        low = 0.0 if basis == "bounded" else math.floor(min(r["cost"] for r in used) * 1000) / 1000
-        high = math.ceil(max(r["cost"] for r in used) * 1000) / 1000
+        low, high = outwards([r["cost"] for r in used], basis)
         out.append({"object": obj, "endpoint": endpoint, "region": region, "basis": basis,
                     "minimum": low, "maximum": high, "cells": len(used),
                     "captures": sorted({r["capture"] for r in used}),

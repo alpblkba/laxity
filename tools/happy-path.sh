@@ -51,6 +51,8 @@ step "build the host binary" "exit 0" 0 "" part \
     "cargo build --release -p laxity --locked"
 step "build the simulator" "exit 0" 0 "" part \
     "./tools/laxity-sim/build.sh"
+step "the bank model against the recorded read loop" "exit 0 and the exam passed" 0 "exam passed" part \
+    "python3 tools/laxity-sim/exam.py"
 step "a fresh simulator stream, read without the viewer" "exit 0 and at least one cell. line" 0 "cell." part \
     "build/laxity-sim/laxity-sim --scenario same-region-contention --seed 1 --output $scratch/stream.bin && $laxity summary $scratch/stream.bin"
 step "the home screen as text" "exit 0 and the five entries" 0 "New session|Load capture|Audit|Help|Quit" whole \

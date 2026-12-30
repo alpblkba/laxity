@@ -1,0 +1,27 @@
+# SIMULATED windows of the read loop from the bank model, in three placements over the bandwidth sweep: the buffer beside the traffic, the stack beside it, and both.
+schema 1
+name read-loop-banks
+clock 160000000 159999900
+period_cycles 3200000
+pace_ms 20
+header_flags 1
+null_probe 14 14 118 118 128
+placements stm32u585
+bank 8 1 2 0 4 0 0
+bank 32 1 2 1 4 0 1
+bank 32 1 2 1 4 0 2
+bank 32 1 2 1 4 0 3
+bank 32 1 2 1 4 0 4
+bank 32 1 2 1 4 0 5
+bank 8 2 1 0 4 0 0
+bank 32 2 1 1 4 0 1
+bank 32 2 1 1 4 0 2
+bank 32 2 1 1 4 0 3
+bank 32 2 1 1 4 0 4
+bank 32 2 1 1 4 0 5
+bank 8 3 3 0 4 0 0
+bank 32 3 3 3 4 0 1
+bank 32 3 3 3 4 0 2
+bank 32 3 3 3 4 0 3
+bank 32 3 3 3 4 0 4
+bank 32 3 3 3 4 0 5

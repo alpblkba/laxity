@@ -20,6 +20,9 @@
 #define LAXITY_SIM_TOKEN_CAP  16u
 #define LAXITY_SIM_DRAIN_CAP  512u
 #define LAXITY_SIM_ORIGIN_FLAG (1u << 2)
+// the read loop of the firmware loads 8192 words per window.
+#define LAXITY_SIM_READ_LOADS 8192u
+#define LAXITY_SIM_BANK_BATCH 4u
 
 typedef struct {
     const char *scenario_arg;
@@ -358,6 +361,44 @@ static bool emit_records(simulator_t *simulator, uint32_t count, uint32_t placem
     return true;
 }
 
+// records whose window the bank model computes for the read loop. region_id names the bank of the buffer and the sweep point goes where a stress run of the firmware puts it, in the high byte of aggressor_idx.
+static bool bank_records(simulator_t *simulator, const uint32_t *values)
+{
+    const uint32_t count = values[0], buffer = values[1], stack = values[2], target = values[3];
+    const uint32_t descriptors = values[4], sweep = values[5], point = values[6];
+    const bank_program_t program = { bank_read_loop, BANK_READ_LOOP_LENGTH,
+                                     LAXITY_SIM_READ_LOADS / BANK_READ_LOOP_LOADS };
+    bank_requester_t requester = {0};
+
+    if (count == 0u || buffer > BANK_COUNT || stack > BANK_COUNT || target > BANK_COUNT ||
+        descriptors > BANK_COUNT) {
+        return false;
+    }
+    // point 0 is the aggressor off in every sweep, so a target without a point or a point without a target contradicts itself.
+    if (target == 0u ? point != 0u : !laxity_sim_sweep_point(sweep, point, &requester)) {
+        return false;
+    }
+    // with the aggressor off no block runs, so the data region is only there to be a legal one.
+    const uint8_t region[BANK_OBJECTS] = {
+        [BANK_STACK] = (uint8_t)stack, [BANK_BUFFER] = (uint8_t)buffer,
+        [BANK_DATA] = (uint8_t)(target == 0u ? buffer : target), [BANK_DESCRIPTORS] = (uint8_t)descriptors,
+    };
+    for (uint32_t i = 0u; i < count; ++i) {
+        const bool is_triggered = requester.period_cyc != 0u && requester.period_cyc != BANK_ARMED;
+        const uint32_t phase = is_triggered ? random_u32(simulator) % requester.period_cyc : 0u;
+        bank_result_t result;
+        if (!bank_run(&program, &requester, region, phase, BANK_RULES, &result) ||
+            result.window_cyc > UINT32_MAX ||
+            !push_one(simulator, buffer, target, point, (uint32_t)result.window_cyc, 0u, true)) {
+            return false;
+        }
+        if ((((i + 1u) % LAXITY_SIM_BANK_BATCH) == 0u || i + 1u == count) && !drain_all(simulator)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 static bool overflow_ring(simulator_t *simulator, uint32_t count, uint32_t placement,
                           uint32_t aggressor, uint32_t footprint, uint32_t exec,
                           uint32_t jitter)
@@ -522,6 +563,11 @@ static bool run_scenario(FILE *file, const char *path, simulator_t *simulator, c
             command_numbers(tokens, 1, 7, values) &&
             emit_records(simulator, values[0], values[1], values[2], values[3], values[4],
                          values[5], values[6])) {
+            have_action = true;
+            continue;
+        }
+        if (strcmp(tokens[0], "bank") == 0 && token_count == 8 &&
+            command_numbers(tokens, 1, 7, values) && bank_records(simulator, values)) {
             have_action = true;
             continue;
         }

@@ -32,7 +32,7 @@ Both runs come from uncommitted working trees, built at -O0 with a 2,944-byte ar
 - Estimates placement costs from declared requester transaction rates and contention coefficients, as a range where the coefficient is a range, retaining the basis and source image of each coefficient.
 - Checks a placement against the deadline, and passes it only when every declared object is placed and every overlap carries a number.
 - Displays live or recorded measurements in a terminal viewer, including memory placement and median and p99 latency for each cell.
-- Provides a simulator and checked-in scenarios for using the host tools without a board.
+- Provides a simulator and checked-in scenarios for using the host tools without a board. Since Dec 30, 2026 it includes a cycle-level model of one SRAM bank arbiter, whose median error is 1.4% on the 122 recorded read loop points where the DMA's data shares a bank with the victim. One of its rules was chosen on these same points, so the figure describes a fit.
 
 The firmware selects an arena, reads the Cortex-M33 cycle counter around the inference call and writes the result to the telemetry ring after the call. The interval can include thread preemption as well as memory contention. Comparing each placement against its own baseline with the aggressor off is what makes the measurement useful for attribution.
 

@@ -4,6 +4,8 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 
 ./tools/laxity-sim/build.sh >/dev/null
+build/laxity-sim/bank_test
+python3 tools/laxity-sim/exam.py
 python3 tools/laxity-sim/self_test.py
 
 # the viewer embeds these streams, so a change to the simulator or the wire format that leaves one stale fails here rather than on somebody's screen.

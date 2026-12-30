@@ -5,14 +5,14 @@
 
 #include <stdint.h>
 
-#define PROBE_OBJECTS 2u
+#define PROBE_OBJECTS 3u
 
 #define PROBE_OBJECT 1u     // an object is outside the bank it was declared in
 #define PROBE_RATE   2u     // the channel did not run at its declared rate
 #define PROBE_LENGTH 4u     // the window was longer than declared
 
 typedef struct {
-    uint8_t object_region[PROBE_OBJECTS];
+    uint8_t object_region[PROBE_OBJECTS]; // 0 for an object that is not declared
     uint32_t period_cyc;            // of the channel, whose every period moves one block
     uint32_t longest_cyc;           // the window with the contention of the channel and every interrupt in it
     // what is tolerated beyond the declaration. blocks too many and too few are counted apart, because only contention makes a channel slower.

@@ -1,0 +1,67 @@
+# facts about the part, from ST's stm32u5a5xx.h, and no measurement. nothing was recorded on it, so it has no characterisation file and only the capabilities its memory map shows are set.
+schema_version = 1
+
+[device]
+id = "stm32u5a5"
+display_name = "STM32U5A5"
+architecture = "Cortex-M33"
+# the clock of its family. no source for this part was read.
+clock_hz = 160000000
+
+[[memory_regions]]
+id = "sram1"
+qos_id = 1
+label = "SRAM1"
+start = 0x20000000
+size = 0x000C0000
+kind = "sram"
+logical_domain = "main"
+
+[[memory_regions]]
+id = "sram2"
+qos_id = 2
+label = "SRAM2"
+start = 0x200C0000
+size = 0x00010000
+kind = "sram"
+logical_domain = "main"
+
+[[memory_regions]]
+id = "sram3"
+qos_id = 3
+label = "SRAM3"
+start = 0x200D0000
+size = 0x000D0000
+kind = "sram"
+logical_domain = "main"
+
+[[memory_regions]]
+id = "sram4"
+qos_id = 4
+label = "SRAM4"
+start = 0x28000000
+size = 0x00004000
+kind = "sram"
+logical_domain = "SmartRun"
+
+[[memory_regions]]
+id = "sram5"
+qos_id = 5
+label = "SRAM5"
+start = 0x201A0000
+size = 0x000D0000
+kind = "sram"
+logical_domain = "main"
+
+[[requesters]]
+id = "cpu"
+label = "Cortex-M33"
+kind = "cpu"
+
+[[requesters]]
+id = "gpdma1"
+label = "GPDMA1"
+kind = "dma"
+
+[capabilities]
+physical_addresses = true

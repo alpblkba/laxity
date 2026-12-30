@@ -1,7 +1,13 @@
-// runtime/telemetry.c and a stand-in monitor on the virtual board, in a loop shaped like the firmware's, with and without faults.
+// runtime/telemetry.c and a stand-in monitor on the virtual board of one part, in a loop shaped like the firmware's, with and without faults, and then in one shaped like an application.
+//
+//     probe_test PART PROGRAMS          a part of platform/host/parts and the directory of the recorded programs
+//     probe_test PART --margin SEED     the clean windows with nothing tolerated
+//     probe_test --parts                every part with the captures behind it, or - and what its file borrows
+//
+// the loop is in cycles, so its rates in kHz follow from the clock of the part.
 
-#include "counters_dwt.h"
 #include "probe_monitor.h"
+#include "qos/port.h"
 #include "qos/telemetry.h"
 #include "scenarios.h"
 #include "vboard.h"
@@ -10,7 +16,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define STRESS       12u
 #define ITERATIONS   1024u
 #define QUIET_CYC    107520u
 #define PASS_CYC     3200000u
@@ -32,12 +37,14 @@ static const placement_t s_placements[] = {
 };
 #define PLACEMENTS (sizeof s_placements / sizeof s_placements[0])
 
-static const uint32_t s_base[] = { 0u, 0x20010000u, 0x20030000u, 0x20050000u };
+static const vb_part_t *s_part;
+static uint8_t s_stress;        // the first channel with a FIFO of 32 bytes, as the firmware's
+
 static const vb_fault_kind_t s_probed_faults[] = { VB_FAULT_OBJECT_MOVED, VB_FAULT_CHANNEL_FAST, VB_FAULT_CHANNEL_SILENT, VB_FAULT_PROGRAM_LONG };
 static const char *const s_fault_names[] = { "none", "object in another bank", "channel at twice its rate", "channel silent", "program a tenth longer" };
 #define FAULTS (sizeof s_probed_faults / sizeof s_probed_faults[0])
 
-// what the probe tolerates beyond a declaration: blocks too many, blocks too few and cycles longer, by placement and by rate from 50 to 800 kHz. these are the worst of 100,000 clean windows of probe_test --margin with the seeds 1001, 2002 and so on to 10010, rounded up. the clean windows below have other seeds.
+// what the probe tolerates beyond a declaration: blocks too many, blocks too few and cycles longer, by placement and by rate from 50 to 800 kHz. these are the worst of 100,000 clean windows of probe_test stm32u585 --margin with the seeds 1001, 2002 and so on to 10010, rounded up. the clean windows below have other seeds.
 #define TOLERATES(above, below, longer) { .blocks_above = (above), .blocks_below = (below), .longer_cyc = (longer) }
 static const probe_declaration_t s_tolerated[PLACEMENTS][POINTS] = {
     { TOLERATES(1, 1, 50), TOLERATES(1, 1, 50), TOLERATES(1, 1, 200), TOLERATES(1, 1, 750), TOLERATES(1, 2, 3000) },
@@ -54,6 +61,28 @@ static bool is_known_miss(uint32_t placement, uint32_t point, vb_fault_kind_t ki
 
 static uint32_t s_random = 1u;
 static int s_failures;
+
+static uint32_t address_in(uint8_t region, uint32_t offset) { return s_part->regions[region - 1u].base + offset; }
+
+// the descriptors get the last region that holds nothing else, and share the data's on a part that has none left.
+static uint32_t descriptors_apart_from(const uint8_t *taken, unsigned count, uint8_t data)
+{
+    for (uint8_t region = s_part->bank.banks; region > 0u; --region) {
+        bool is_free = region != data;
+        for (unsigned i = 0u; i < count; ++i) { is_free = is_free && taken[i] != region; }
+        if (is_free) { return address_in(region, 0x3000u); }
+    }
+    return address_in(data, 0x3000u);
+}
+
+static uint32_t khz(uint32_t period_cyc) { return s_part->clock_hz / period_cyc / 1000u; }
+
+static uint32_t period_of(uint32_t point)
+{
+    bank_channel_t asked;
+    (void)laxity_sim_sweep_point(BANDWIDTH_SWEEP, point, &asked);
+    return asked.period_cyc;
+}
 
 typedef struct {
     const placement_t *where;
@@ -81,11 +110,11 @@ static uint32_t below(uint32_t limit)
 static void open_loop(loop_t *loop, const placement_t *where, uint32_t seed)
 {
     const vb_config_t config = {
-        seed, { [BANK_STACK] = s_base[where->stack], [BANK_BUFFER] = s_base[where->buffer] + 0x1000u }, VB_TICK_PERIOD_CYC, VB_TICK_COST_CYC,
+        s_part, seed, { [BANK_STACK] = address_in(where->stack, 0u), [BANK_BUFFER] = address_in(where->buffer, 0x1000u) }, LAXITY_SIM_TICK_PERIOD_CYC, LAXITY_SIM_TICK_COST_CYC,
     };
     check("the board opens", vb_open(&config), true);
-    check("the monitor hears of every block", vb_on_block(STRESS, probe_on_block, HANDLER_CYC), true);
-    qos_telemetry_init(VB_CLOCK_HZ, VB_CLOCK_HZ, 1u << 2);
+    check("the monitor hears of every block", vb_on_block(s_stress, probe_on_block, HANDLER_CYC), true);
+    qos_telemetry_init(s_part->clock_hz, s_part->clock_hz, 1u << 2);
     *loop = (loop_t){ .where = where, .opened = qos_cyc_now() };
 }
 
@@ -95,7 +124,7 @@ static uint32_t declared_cyc(const placement_t *where, const bank_channel_t *cha
     const uint32_t blocks = QUIET_CYC / channel->period_cyc + 1u;
     const uint64_t xacts = (uint64_t)channel->xacts_per_block * QUIET_CYC / channel->period_cyc;
     const uint32_t cost = (where->buffer == where->data ? BUFFER_MILLICYC : 0u) + (where->stack == where->data ? STACK_MILLICYC : 0u);
-    return QUIET_CYC + (uint32_t)(xacts * cost / 1000u) + blocks * HANDLER_CYC + VB_TICK_COST_CYC;
+    return QUIET_CYC + (uint32_t)(xacts * cost / 1000u) + blocks * HANDLER_CYC + LAXITY_SIM_TICK_COST_CYC;
 }
 
 // one pass of the loop: set the channel when the point changes, run the window, push its record, sleep, and drain while the CPU has nothing else to do. returns what the monitor reports.
@@ -107,8 +136,9 @@ static unsigned pass(loop_t *loop, uint32_t point, const probe_declaration_t *to
 
     (void)laxity_sim_sweep_point(BANDWIDTH_SWEEP, point, &asked);
     if (point != loop->point) {
-        const uint32_t base = s_base[where->data] + 0x8000u;
-        check("the channel starts", vb_channel_set(STRESS, &(vb_channel_t){ base, base + 256u, 0x28003000u, 256u, asked.period_cyc, 4u, 8u }), true);
+        const uint32_t base = address_in(where->data, 0x8000u);
+        const uint32_t descriptors = descriptors_apart_from((const uint8_t[]){ where->stack, where->buffer }, 2u, where->data);
+        check("the channel starts", vb_channel_set(s_stress, &(vb_channel_t){ base, base + 256u, descriptors, 256u, 0u, asked.period_cyc, 4u, 8u }), true);
         loop->point = point;
     }
     probe_declaration_t declaration = *tolerated;
@@ -120,7 +150,7 @@ static unsigned pass(loop_t *loop, uint32_t point, const probe_declaration_t *to
 
     const uint32_t start = qos_cyc_now();
     probe_begin();
-    check("a window runs", vb_run(&(bank_program_t){ bank_read_loop, BANK_READ_LOOP_LENGTH, ITERATIONS }), true);
+    check("a window runs", vb_run(&(bank_program_t){ bank_read_loop, BANK_READ_LOOP_LENGTH, ITERATIONS, 2u }), true);
     const uint32_t end = qos_cyc_now();
     const uint32_t address[PROBE_OBJECTS] = { vb_object_address(BANK_STACK), vb_object_address(BANK_BUFFER) };
     const unsigned failed = probe_end(address);
@@ -183,7 +213,7 @@ static void print_clean(clean_t clean[PLACEMENTS][POINTS])
     for (uint32_t p = 0u; p < PLACEMENTS; ++p) {
         for (uint32_t k = 0u; k < POINTS; ++k) {
             const clean_t *c = &clean[p][k];
-            printf("  %-11s  %3u kHz  %7u %17u %5u %7u %21d %6d %14d\n", s_placements[p].name, 50u << k, c->windows, c->flagged_object,
+            printf("  %-11s  %4u kHz %7u %17u %5u %7u %21d %6d %14d\n", s_placements[p].name, khz(period_of(k + 1u)), c->windows, c->flagged_object,
                    c->flagged_rate, c->flagged_length, c->above, c->below, c->longer);
         }
     }
@@ -193,7 +223,7 @@ static void print_clean(clean_t clean[PLACEMENTS][POINTS])
 static bool is_reported(uint32_t placement, uint32_t point, vb_fault_kind_t kind, uint32_t seed)
 {
     const uint32_t fault_from = 5u;
-    const uint8_t target = kind == VB_FAULT_CHANNEL_FAST || kind == VB_FAULT_CHANNEL_SILENT ? STRESS : 0u;
+    const uint8_t target = kind == VB_FAULT_CHANNEL_FAST || kind == VB_FAULT_CHANNEL_SILENT ? s_stress : 0u;
     unsigned failed = 0u;
     loop_t loop;
 
@@ -224,7 +254,104 @@ static void a_dropped_record_reaches_the_wire(void)
     (void)pass(&loop, 1u, &s_tolerated[0][0]);
     // the record of this pass finds the ring still full.
     check("the header counts the dropped records", loop.dropped_on_wire, 7u);
-    printf("SIMULATED link down: the ring refused %u records and the next header says %u\n", loop.refused, loop.dropped_on_wire);
+    printf("SIMULATED link down on %s: the ring refused %u records and the next header says %u\n", s_part->id, loop.refused, loop.dropped_on_wire);
+}
+
+static bank_program_t recorded(const char *directory, const char *name, uint64_t *quiet_cyc)
+{
+    char path[512];
+    const char *problem = NULL;
+    bank_recording_t out = {0};
+
+    (void)snprintf(path, sizeof path, "%s/%s.txt", directory, name);
+    if (!bank_recording_load(path, &out, &problem)) {
+        fprintf(stderr, "FAIL %s: %s\n", path, problem);
+        exit(1);
+    }
+    *quiet_cyc = out.quiet_cyc;
+    return out.program;
+}
+
+// three objects, a recorded program as the work, a peripheral that writes into SRAM one word per request, an export channel that moves bytes from SRAM into a peripheral, and the record of every window in the production ring, whose push is charged to the CPU as a recorded program too. the rates stand for no particular peripheral.
+enum { APP_STACK, APP_BUFFER, APP_RING, APP_INPUT_CYC = 64, APP_INPUT_BYTES = 256, APP_EXPORT_CYC = 128, APP_PASSES = 400, APP_MOVED_FROM = 390 };
+
+static int by_size(const void *a, const void *b)
+{
+    const uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
+    return (x > y) - (x < y);
+}
+
+static void an_application(const char *programs)
+{
+    static uint8_t out[2048];
+    static uint64_t push_cyc[APP_PASSES];
+    const uint8_t input_channel = s_stress, export_channel = 0u;
+    // the ring is in the bank the input and the export move through. the record is in the working buffer, which is object 1 of both programs.
+    const uint8_t region[PROBE_OBJECTS] = { [APP_STACK] = 2u, [APP_BUFFER] = 1u, [APP_RING] = 3u };
+    uint64_t work_alone, push_alone;
+    const bank_program_t work = recorded(programs, "read_loop_1024x8", &work_alone), push = recorded(programs, "telemetry_push", &push_alone);
+    const vb_config_t config = {
+        s_part, 1u, { address_in(2u, 0u), address_in(1u, 0x1000u), address_in(3u, 0u) }, LAXITY_SIM_TICK_PERIOD_CYC, LAXITY_SIM_TICK_COST_CYC,
+    };
+    const uint32_t input = address_in(3u, 0x8000u), descriptors = descriptors_apart_from(region, PROBE_OBJECTS, 3u);
+    const uint32_t block_cyc = APP_INPUT_CYC * APP_INPUT_BYTES / 4u;
+    const probe_declaration_t declared = {
+        .object_region = { region[0], region[1], region[2] }, .period_cyc = block_cyc, .blocks_above = 1u, .blocks_below = 1u,
+        // neither channel touches the bank of an object the work uses, so the window is the work and the interrupts that can fall into it.
+        .longest_cyc = (uint32_t)work_alone + ((uint32_t)work_alone / block_cyc + 1u) * HANDLER_CYC + LAXITY_SIM_TICK_COST_CYC, .longer_cyc = 50u,
+    };
+    uint32_t false_reports = 0u, late = 0u, bytes = 0u, refused = 0u;
+    uint64_t lost = 0u, moved = 0u;
+
+    s_random = 1u;
+    check("the application's board opens", vb_open(&config), true);
+    qos_telemetry_init(s_part->clock_hz, s_part->clock_hz, 1u << 2);
+    check("a push runs", vb_run(&push), true);
+    check("a push alone takes what was recorded", vb_truth()->length_cyc - vb_truth()->interrupt_cyc, push_alone);
+    check("the input's interrupt", vb_on_block(input_channel, probe_on_block, HANDLER_CYC), true);
+    check("the input starts", vb_channel_set(input_channel, &(vb_channel_t){ 0x40000000u, input, descriptors, APP_INPUT_BYTES, 4u, APP_INPUT_CYC, 4u, 8u }), true);
+    check("the export starts", vb_channel_set(export_channel, &(vb_channel_t){ input + 0x1000u, 0x40000100u, descriptors + 64u, 512u, 1u, APP_EXPORT_CYC, 1u, 6u }), true);
+    // two windows for each pass, and the one before the first pass.
+    check("the ring's fault is taken", vb_fault_set(VB_FAULT_OBJECT_MOVED, APP_RING, 2u * APP_MOVED_FROM + 2u), true);
+    probe_declare(&declared);
+    for (uint32_t i = 0u; i < APP_PASSES; ++i) {
+        const uint32_t start = qos_cyc_now();
+        probe_begin();
+        check("the work runs", vb_run(&work), true);
+        const uint32_t end = qos_cyc_now();
+        const unsigned failed = probe_end((const uint32_t[PROBE_OBJECTS]){ vb_object_address(0u), vb_object_address(1u), vb_object_address(2u) });
+        if (i < APP_MOVED_FROM) { false_reports += failed != 0u; } else { late += failed != PROBE_OBJECT; }
+        lost += vb_truth()->lost[input_channel] + vb_truth()->lost[export_channel];
+        moved += vb_truth()->xacts[input_channel];
+
+        const qos_infer_record_t record = { .release_cyc = start, .exec_cyc = qos_cyc_delta(start, end), .region_id = region[APP_BUFFER] };
+        refused += !qos_telemetry_push(&record);
+        check("the push runs", vb_run(&push), true);
+        push_cyc[i] = vb_truth()->length_cyc - vb_truth()->interrupt_cyc;
+        vb_sleep(100000u + below(10000u));
+        bytes += (uint32_t)qos_telemetry_drain(out, sizeof out);
+    }
+    check("clean windows of the application that are flagged", false_reports, 0u);
+    check("windows with the ring in another bank that are not flagged as that", late, 0u);
+    check("requests the application's channels lost", lost, 0u);
+    check("the input moves words", moved > 0u, true);
+    check("records the application's ring refused", refused, 0u);
+    check("the application's records leave the ring", bytes > APP_PASSES * QOS_RECORD_SIZE, true);
+    // the ring is somewhere else in the last passes.
+    qsort(push_cyc, APP_MOVED_FROM, sizeof push_cyc[0], by_size);
+    check("no push beside traffic is shorter than one alone", push_cyc[0] >= push_alone, true);
+    printf("SIMULATED one push into the ring on %s: %llu cycles on a quiet bank, and beside a word written every %d cycles and a byte read every %d %llu at the median and %llu at worst of %d\n",
+           s_part->id, (unsigned long long)push_alone, APP_INPUT_CYC, APP_EXPORT_CYC, (unsigned long long)push_cyc[APP_MOVED_FROM / 2],
+           (unsigned long long)push_cyc[APP_MOVED_FROM - 1], APP_MOVED_FROM);
+    free((void *)work.instr);
+    free((void *)push.instr);
+}
+
+static void print_parts(void)
+{
+    for (uint32_t i = 0u; i < vb_part_count; ++i) {
+        printf("%s\t%s\t%s\n", vb_parts[i]->id, vb_parts[i]->captures == NULL ? "-" : vb_parts[i]->captures, vb_parts[i]->borrowed == NULL ? "-" : vb_parts[i]->borrowed);
+    }
 }
 
 int main(int argc, char **argv)
@@ -233,13 +360,21 @@ int main(int argc, char **argv)
     static clean_t clean[PLACEMENTS][POINTS];
     uint32_t windows = 0u, flagged = 0u, missed = 0u, runs = 0u;
 
-    if (argc != 1) {
-        if (argc != 3 || strcmp(argv[1], "--margin") != 0 || atoi(argv[2]) <= 0) {
-            fprintf(stderr, "usage: probe_test [--margin SEED]\n");
-            return 2;
-        }
+    if (argc == 2 && strcmp(argv[1], "--parts") == 0) {
+        print_parts();
+        return 0;
+    }
+    s_part = argc >= 3 ? vb_part_named(argv[1]) : NULL;
+    const bool is_margin = argc == 4 && strcmp(argv[2], "--margin") == 0 && atoi(argv[3]) > 0;
+    if (s_part == NULL || (argc != 3 && !is_margin)) {
+        fprintf(stderr, "usage: probe_test PART PROGRAMS | PART --margin SEED | --parts\n");
+        return 2;
+    }
+    while (s_stress < BANK_PER_CONTROLLER - 1u && s_part->bank.controller[0].fifo_bytes[s_stress] != 32u) { s_stress++; }
+    check("the part has a channel with a FIFO of 32 bytes", s_part->bank.controller[0].fifo_bytes[s_stress], 32u);
+    if (is_margin) {
         puts("SIMULATED clean windows with nothing tolerated");
-        run_clean((uint32_t)atoi(argv[2]), WINDOWS_EACH, NULL, clean);
+        run_clean((uint32_t)atoi(argv[3]), WINDOWS_EACH, NULL, clean);
         print_clean(clean);
         return s_failures == 0 ? 0 : 1;
     }
@@ -267,7 +402,7 @@ int main(int argc, char **argv)
                     known += !reported && is_known;
                     if (reported == is_known) {
                         fprintf(stderr, "FAIL %s, %s shared, %u kHz, seed %u: %s\n", s_fault_names[s_probed_faults[f]], s_placements[p].name,
-                                25u << point, seed, reported ? "reported, and listed as a known miss" : "not reported within two windows");
+                                khz(period_of(point)), seed, reported ? "reported, and listed as a known miss" : "not reported within two windows");
                         s_failures++;
                     }
                 }
@@ -278,7 +413,8 @@ int main(int argc, char **argv)
         runs += PLACEMENTS * POINTS * SEEDS;
     }
     a_dropped_record_reaches_the_wire();
-    printf("probe: missed %u of %u faults, false reports %u in %u clean windows\n", missed, runs, flagged, windows);
+    an_application(argv[2]);
+    printf("probe on %s: missed %u of %u faults, false reports %u in %u clean windows\n", s_part->id, missed, runs, flagged, windows);
     check("no clean window is flagged", flagged, 0u);
     if (s_failures == 0) { puts("probe tests ok"); }
     return s_failures == 0 ? 0 : 1;

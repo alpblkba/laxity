@@ -1,7 +1,8 @@
 #include "probe_monitor.h"
 
-#include "counters_dwt.h"
-#include "memory_map.h"
+#include "qos/port.h"
+
+#include <stddef.h>
 
 static probe_declaration_t s_declared;
 static uint32_t s_blocks;
@@ -31,8 +32,9 @@ unsigned probe_end(const uint32_t object_address[PROBE_OBJECTS])
     unsigned failed = 0u;
 
     for (unsigned i = 0u; i < PROBE_OBJECTS; ++i) {
+        if (s_declared.object_region[i] == 0u) { continue; }
         const qos_mem_region_t *region = qos_mem_region(s_declared.object_region[i]);
-        if (object_address[i] - region->base >= region->size) { failed |= PROBE_OBJECT; }
+        if (region == NULL || object_address[i] - region->base >= region->size) { failed |= PROBE_OBJECT; }
     }
     // a window of due periods and a part of one holds due or due + 1 ends of blocks.
     s_distance = (probe_distance_t){ blocks - (due + 1), due - blocks, (int32_t)length - (int32_t)s_declared.longest_cyc };

@@ -1,0 +1,50 @@
+# facts about the part, from ST's stm32h563xx.h and stm32h5xx_hal_rcc.c, and no measurement. nothing was recorded on it, so it has no characterisation file and only the capabilities its memory map shows are set.
+schema_version = 1
+
+[device]
+id = "stm32h563"
+display_name = "STM32H563"
+architecture = "Cortex-M33"
+clock_hz = 250000000
+
+[[memory_regions]]
+id = "sram1"
+qos_id = 1
+label = "SRAM1"
+start = 0x20000000
+size = 0x00040000
+kind = "sram"
+
+[[memory_regions]]
+id = "sram2"
+qos_id = 2
+label = "SRAM2"
+start = 0x20040000
+size = 0x00010000
+kind = "sram"
+
+[[memory_regions]]
+id = "sram3"
+qos_id = 3
+label = "SRAM3"
+start = 0x20050000
+size = 0x00050000
+kind = "sram"
+
+[[requesters]]
+id = "cpu"
+label = "Cortex-M33"
+kind = "cpu"
+
+[[requesters]]
+id = "gpdma1"
+label = "GPDMA1"
+kind = "dma"
+
+[[requesters]]
+id = "gpdma2"
+label = "GPDMA2"
+kind = "dma"
+
+[capabilities]
+physical_addresses = true

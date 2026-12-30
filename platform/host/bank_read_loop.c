@@ -1,6 +1,6 @@
 #include "bank.h"
 
-// the inner loop of qos_read_loop in build/target/laxity-u585.elf, one entry per instruction. exam.py compares it with the disassembly when the ELF is present.
+// the inner loop of qos_read_loop as the firmware is compiled, one entry per instruction. tools/laxity-sim/exam.py compares it with the disassembly when the firmware's ELF is present.
 
 #define LDR_STACK      { BANK_LOAD, BANK_STACK, false }
 #define STR_STACK      { BANK_STORE, BANK_STACK, false }

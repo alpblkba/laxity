@@ -1,8 +1,5 @@
 #include "vboard.h"
 
-#include "counters_dwt.h"
-#include "memory_map.h"
-
 #include <stddef.h>
 #include <string.h>
 
@@ -33,13 +30,24 @@ uint32_t qos_cyc_delta(uint32_t start, uint32_t end) { return end - start; }
 
 bool qos_cyc_wrapped(uint32_t start, uint32_t end) { return end < start; }
 
+const qos_mem_region_t *qos_mem_region(uint8_t id)
+{
+    const vb_part_t *part = s_board.config.part;
+
+    return part != NULL && id >= 1u && id <= part->bank.banks ? &part->regions[id - 1u] : NULL;
+}
+
 uint8_t vb_region_of(uint32_t address)
 {
-    for (uint32_t i = 0u; i < qos_mem_region_count; ++i) {
-        if (address - qos_mem_regions[i].base < qos_mem_regions[i].size) { return qos_mem_regions[i].id; }
+    const vb_part_t *part = s_board.config.part;
+
+    for (uint32_t i = 0u; part != NULL && i < part->bank.banks; ++i) {
+        if (address - part->regions[i].base < part->regions[i].size) { return part->regions[i].id; }
     }
     return 0u;
 }
+
+static bool has_channel(uint8_t id) { return s_board.config.part != NULL && bank_has_channel(&s_board.config.part->bank, id); }
 
 static bool fault_is_active(vb_fault_kind_t kind, uint8_t target)
 {
@@ -53,19 +61,29 @@ static uint8_t region_of_block(uint32_t address, uint32_t bytes)
     return region != 0u && region == vb_region_of(address + bytes - 1u) ? region : 0u;
 }
 
+// whether one end of a channel is a peripheral, which is one register, or a region that holds the whole block.
+static bool to_end(uint32_t address, uint32_t bytes, uint8_t *region)
+{
+    *region = VB_IS_PERIPHERAL(address) ? BANK_PERIPHERAL : region_of_block(address, bytes);
+    return VB_IS_PERIPHERAL(address) || *region != 0u;
+}
+
 static bool to_bank_channel(uint8_t id, const vb_channel_t *c, bank_channel_t *out)
 {
-    if ((c->width != 1u && c->width != 2u && c->width != 4u) || c->block_bytes == 0u || c->block_bytes % c->width != 0u) {
+    uint8_t source, destination;
+
+    if ((c->width != 1u && c->width != 2u && c->width != 4u) || c->block_bytes == 0u || c->block_bytes % c->width != 0u ||
+        c->request_bytes % c->width != 0u || !to_end(c->source, c->block_bytes, &source) || !to_end(c->destination, c->block_bytes, &destination)) {
         return false;
     }
     *out = (bank_channel_t){
         .xacts_per_block = c->block_bytes / c->width,
+        .xacts_per_request = c->request_bytes / c->width,
         .period_cyc = c->period_cyc,
-        // AN5593 table 3 and RM0456 table 135.
-        .fifo_xacts = (uint8_t)((id < 12u ? 8u : 32u) / c->width),
+        .width = c->width,
         .descriptor_words = c->descriptor_words,
-        .source = region_of_block(c->source, c->block_bytes),
-        .destination = region_of_block(c->destination, c->block_bytes),
+        .source = source,
+        .destination = destination,
         .descriptors = region_of_block(c->descriptors, c->descriptor_words * 4u),
     };
     if (fault_is_active(VB_FAULT_CHANNEL_SILENT, id)) { out->period_cyc = BANK_ARMED; }
@@ -87,8 +105,9 @@ static bool interrupts_fit(void)
         const channel_t *c = &s_board.channel[id];
         if (!c->is_set || c->handler == NULL) { continue; }
         const uint32_t xacts = c->channel.block_bytes / c->channel.width;
-        uint32_t period = c->channel.period_cyc;
+        uint64_t period = c->channel.period_cyc;
         if (s_board.fault == VB_FAULT_CHANNEL_FAST && s_board.fault_target == id) { period /= 2u; }
+        if (c->channel.request_bytes != 0u) { period *= c->channel.block_bytes / c->channel.request_bytes; }
         parts += (uint64_t)c->handler_cost_cyc * 1000000u / (period > xacts ? period : xacts);
     }
     return parts < 1000000u;
@@ -118,7 +137,7 @@ bool vb_open(const vb_config_t *config)
     memset(&s_board, 0, sizeof s_board);
     s_board.config = *config;
     for (unsigned i = 0u; i < BANK_OBJECTS; ++i) {
-        if (vb_region_of(config->object_addr[i]) == 0u) { return false; }
+        if (config->object_addr[i] != 0u && vb_region_of(config->object_addr[i]) == 0u) { return false; }
         s_board.object_addr[i] = config->object_addr[i];
     }
     if (!interrupts_fit()) { return false; }
@@ -126,7 +145,7 @@ bool vb_open(const vb_config_t *config)
     s_board.counter_at_open = config->seed * 2654435769u;
     s_board.interrupts.take = take_interrupt;
     s_board.interrupts.alarm_cyc = config->tick_period_cyc == 0u ? BANK_NEVER : s_board.counter_at_open % config->tick_period_cyc;
-    bank_open(&s_board.machine, BANK_RULES);
+    bank_open(&s_board.machine, &config->part->bank, BANK_RULES);
     return true;
 }
 
@@ -139,7 +158,7 @@ bool vb_channel_set(uint8_t id, const vb_channel_t *channel)
 {
     bank_channel_t bank_channel;
 
-    if (id >= BANK_CHANNELS || s_board.is_in_handler) { return false; }
+    if (!has_channel(id) || s_board.is_in_handler) { return false; }
     const channel_t before = s_board.channel[id];
     if (channel == NULL) {
         s_board.channel[id].is_set = false;
@@ -158,7 +177,7 @@ bool vb_channel_set(uint8_t id, const vb_channel_t *channel)
 
 bool vb_on_block(uint8_t id, void (*handler)(uint8_t id), uint32_t cost_cyc)
 {
-    if (id >= BANK_CHANNELS || s_board.is_in_handler) { return false; }
+    if (!has_channel(id) || s_board.is_in_handler) { return false; }
     const channel_t before = s_board.channel[id];
     s_board.channel[id].handler = handler;
     s_board.channel[id].handler_cost_cyc = cost_cyc;
@@ -173,21 +192,21 @@ bool vb_on_block(uint8_t id, void (*handler)(uint8_t id), uint32_t cost_cyc)
     return true;
 }
 
-bool vb_object_set(bank_object_t object, uint32_t address)
+bool vb_object_set(uint8_t object, uint32_t address)
 {
-    if ((unsigned)object >= BANK_OBJECTS || vb_region_of(address) == 0u) { return false; }
+    if (object >= BANK_OBJECTS || vb_region_of(address) == 0u) { return false; }
     s_board.object_addr[object] = address;
     return true;
 }
 
-uint32_t vb_object_address(bank_object_t object)
+uint32_t vb_object_address(uint8_t object)
 {
     const uint32_t address = s_board.object_addr[object];
 
-    if (!fault_is_active(VB_FAULT_OBJECT_MOVED, (uint8_t)object)) { return address; }
-    // the next of the first three banks, since no object of a program is placed in SRAM4. the offset is cut to the 64 KiB that SRAM2 has.
+    if (address == 0u || !fault_is_active(VB_FAULT_OBJECT_MOVED, object)) { return address; }
     const uint8_t region = vb_region_of(address);
-    return qos_mem_region((uint8_t)(region % 3u + 1u))->base + (address - qos_mem_region(region)->base) % QOS_SRAM2_SIZE;
+    const qos_mem_region_t *next = qos_mem_region((uint8_t)(region % s_board.config.part->bank.banks + 1u));
+    return next->base + (address - qos_mem_region(region)->base) % next->size;
 }
 
 static bool is_channel_fault(vb_fault_kind_t kind) { return kind == VB_FAULT_CHANNEL_FAST || kind == VB_FAULT_CHANNEL_SILENT; }
@@ -211,7 +230,8 @@ bool vb_fault_set(vb_fault_kind_t kind, uint8_t target, uint64_t first_window)
     const bool was_active = s_board.truth.window >= s_board.fault_from;
 
     if (s_board.is_in_handler || first_window <= s_board.truth.window) { return false; }
-    if (target >= (is_channel_fault(kind) ? BANK_CHANNELS : kind == VB_FAULT_OBJECT_MOVED ? (unsigned)BANK_OBJECTS : 1u)) { return false; }
+    if (kind == VB_FAULT_OBJECT_MOVED && target < BANK_OBJECTS && s_board.object_addr[target] == 0u) { return false; }
+    if (is_channel_fault(kind) ? !has_channel(target) : target >= (kind == VB_FAULT_OBJECT_MOVED ? BANK_OBJECTS : 1u)) { return false; }
     s_board.fault = kind;
     s_board.fault_target = target;
     if (!interrupts_fit()) {
@@ -234,11 +254,12 @@ bool vb_run(const bank_program_t *program)
     if (truth->window == s_board.fault_from && is_channel_fault(s_board.fault)) { restart_channel(s_board.fault_target); }
     if (fault_is_active(VB_FAULT_PROGRAM_LONG, 0u)) { runs.iterations += (runs.iterations + 9u) / 10u; }
     for (unsigned i = 0u; i < BANK_OBJECTS; ++i) {
-        truth->object_region[i] = vb_region_of(vb_object_address((bank_object_t)i));
+        truth->object_region[i] = vb_region_of(vb_object_address((uint8_t)i));
     }
     for (unsigned id = 0u; id < BANK_CHANNELS; ++id) {
         truth->blocks[id] = s_board.machine.channel[id].blocks;
         truth->xacts[id] = s_board.machine.channel[id].xacts;
+        truth->lost[id] = s_board.machine.channel[id].triggers_lost;
     }
     truth->start_cyc = s_board.machine.now;
     truth->fault = truth->window >= s_board.fault_from ? s_board.fault : VB_FAULT_NONE;
@@ -246,6 +267,7 @@ bool vb_run(const bank_program_t *program)
     for (unsigned id = 0u; id < BANK_CHANNELS; ++id) {
         truth->blocks[id] = s_board.machine.channel[id].blocks - truth->blocks[id];
         truth->xacts[id] = s_board.machine.channel[id].xacts - truth->xacts[id];
+        truth->lost[id] = s_board.machine.channel[id].triggers_lost - truth->lost[id];
     }
     truth->length_cyc = window.window_cyc;
     truth->interrupt_cyc = window.interrupt_cyc;

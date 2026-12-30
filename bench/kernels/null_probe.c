@@ -2,7 +2,7 @@
 
 #include "null_probe.h"
 
-#include "counters_dwt.h"
+#include "qos/port.h"
 #include "qos/telemetry.h"
 
 // static rather than automatic. two arrays of 128 words are 1024 bytes, which is a third of the measurement thread's stack, and a stack shortfall on this target presents as a silent UART rather than as an error.

@@ -367,12 +367,13 @@ static bool bank_records(simulator_t *simulator, const uint32_t *values)
     const uint32_t count = values[0], buffer = values[1], stack = values[2], target = values[3];
     const uint32_t descriptors = values[4], sweep = values[5], point = values[6];
     const bank_program_t program = { bank_read_loop, BANK_READ_LOOP_LENGTH,
-                                     LAXITY_SIM_READ_LOADS / BANK_READ_LOOP_LOADS };
+                                     LAXITY_SIM_READ_LOADS / BANK_READ_LOOP_LOADS, 2u };
     bank_channel_t channel = {0};
     uint32_t channels = 0u;
 
-    if (count == 0u || buffer > BANK_COUNT || stack > BANK_COUNT || target > BANK_COUNT ||
-        descriptors > BANK_COUNT) {
+    const bank_part_t *part = &vb_part_named(LAXITY_SIM_PART)->bank;
+    if (count == 0u || buffer > part->banks || stack > part->banks || target > part->banks ||
+        descriptors > part->banks) {
         return false;
     }
     // point 0 is the aggressor off in every sweep, so a target without a point or a point without a target contradicts itself.
@@ -390,7 +391,7 @@ static bool bank_records(simulator_t *simulator, const uint32_t *values)
         static bank_machine_t machine;
         bank_window_t window;
 
-        bank_open(&machine, BANK_RULES);
+        bank_open(&machine, part, BANK_RULES);
         for (uint32_t c = 0u; c < channels; ++c) {
             if (!bank_channel_set(&machine, LAXITY_SIM_STRESS_CHANNEL + c, &channel, phase)) { return false; }
         }

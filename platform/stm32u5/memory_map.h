@@ -4,7 +4,7 @@
 #ifndef LAXITY_MEMORY_MAP_H
 #define LAXITY_MEMORY_MAP_H
 
-#include <stdint.h>
+#include "qos/port.h"
 
 // placement label ids, carried in qos_infer_record_t::region_id.
 // 0 stays reserved for a record whose placement was not chosen. QOS_REGION_SRAM1_CONTROL is not a region: it is SRAM1 measured a second time under a second identity, and the spread between the two is the noise floor that says whether any between region difference is resolvable at all.
@@ -27,20 +27,7 @@
 #define QOS_SRAM4_BASE  0x28000000u
 #define QOS_SRAM4_SIZE  0x00004000u
 
-typedef struct {
-    uint8_t     id;
-    const char *name;
-    uint32_t    base;
-    uint32_t    size;
-    const char *domain;    // which power and clock domain the region sits in
-    const char *port;      // bus matrix slave port, empty until RM0456 is read
-    uint16_t    rel_cost;  // 1000 everywhere until measurement replaces it
-    uint8_t     activation_target;  // 0 for a region this project does not place arenas in
-} qos_mem_region_t;
-
 extern const qos_mem_region_t qos_mem_regions[];
 extern const uint32_t qos_mem_region_count;
-
-const qos_mem_region_t *qos_mem_region(uint8_t id);
 
 #endif // LAXITY_MEMORY_MAP_H

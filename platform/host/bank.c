@@ -2,22 +2,19 @@
 
 #include <string.h>
 
-// a word that was read can be written this many cycles later. it was chosen on one recorded point, the read loop with its stack in SRAM3 beside a second channel with a FIFO of two words and no trigger. with 1 to 3 cycles the model adds about 41,960 cycles there and with 4 or 5 about 28,675, where the board added 28,944.
-#ifndef BANK_WRITE_LATENCY
-#define BANK_WRITE_LATENCY 4u
-#endif
+// the requesters of a bank, with the ports of the controllers in their order behind the CPU. a bank nobody has used yet behaves as if it had served the CPU.
+enum { CPU, PORT0, NOBODY = PORT0 + BANK_MAX_PORTS };
 
-enum { CPU, PORT0, PORT1, NOBODY };
+static inline unsigned lowest_bit(uint32_t bits) { return (unsigned)__builtin_ctz(bits); }
 
-// next_served[last][asks] is the requester a round robin after last serves, with one bit of asks per requester.
-static const uint8_t next_served[4][8] = {
-    [CPU]    = { NOBODY, CPU, PORT0, PORT0, PORT1, PORT1, PORT0, PORT0 },
-    [PORT0]  = { NOBODY, CPU, PORT0, CPU,   PORT1, PORT1, PORT1, PORT1 },
-    [PORT1]  = { NOBODY, CPU, PORT0, CPU,   PORT1, CPU,   PORT0, CPU },
-    [NOBODY] = { NOBODY, CPU, PORT0, PORT0, PORT1, PORT1, PORT0, PORT0 },
-};
+// the requester a round robin after last serves, with one bit of asks per requester and at least one set.
+static inline unsigned next_served(unsigned last, unsigned asks)
+{
+    const unsigned behind = asks & ~((2u << last) - 1u);
+    return lowest_bit(behind != 0u ? behind : asks);
+}
 
-static unsigned arbitrate(bank_state_t *bank, unsigned asks, unsigned rules, uint64_t now)
+static inline unsigned arbitrate(bank_state_t *bank, unsigned asks, unsigned rules, uint64_t now)
 {
     unsigned next;
 
@@ -27,9 +24,9 @@ static unsigned arbitrate(bank_state_t *bank, unsigned asks, unsigned rules, uin
     } else if ((asks & (1u << CPU)) != 0u && (rules & BANK_KEEP_GRANT) != 0u && bank->cpu_served_at + 1u == now) {
         next = CPU;
     } else {
-        next = next_served[bank->last][asks];
+        next = next_served(bank->last, asks);
         // the bank stays with a DMA port it served last, so the CPU pays the idle cycle however long ago that was. paying it only right after the port was served leaves a victim that rarely accesses the descriptor page's bank about one cycle per block too cheap.
-        if (next == CPU && (rules & BANK_IDLE_CYCLE) != 0u && (bank->last == PORT0 || bank->last == PORT1)) {
+        if (next == CPU && (rules & BANK_IDLE_CYCLE) != 0u && bank->last != CPU) {
             bank->is_turning = true;
             return NOBODY;
         }
@@ -39,34 +36,50 @@ static unsigned arbitrate(bank_state_t *bank, unsigned asks, unsigned rules, uin
     return next;
 }
 
-static void start_block(bank_machine_t *m, unsigned id)
+// a trigger is taken: the next transactions of the block may be read, or of a new one when the last has ended.
+static inline void release(bank_machine_t *m, unsigned id)
 {
     bank_channel_state_t *c = &m->channel[id];
 
-    c->is_busy = true;
-    c->to_read = c->config.xacts_per_block;
-    c->to_write = c->config.xacts_per_block;
-    c->to_fetch = c->config.descriptor_words;
+    if (c->to_write == 0u) {
+        c->to_request = c->config.xacts_per_block;
+        c->to_write = c->config.xacts_per_block;
+        c->to_fetch = c->config.descriptor_words;
+    }
+    c->to_read = c->config.xacts_per_request == 0u ? c->config.xacts_per_block : c->config.xacts_per_request;
+    c->to_request -= c->to_read;
     m->channels_busy |= 1u << id;
+}
+
+// the channel has read what was released, and what comes next is up to the triggers.
+static inline void read_on(bank_machine_t *m, unsigned id)
+{
+    bank_channel_state_t *c = &m->channel[id];
+
+    if (c->config.period_cyc == 0u || c->has_remembered) {
+        c->has_remembered = false;
+        release(m, id);
+    }
 }
 
 static void find_next_trigger(bank_machine_t *m)
 {
     m->next_trigger = BANK_NEVER;
-    for (unsigned id = 0u; id < BANK_CHANNELS; ++id) {
-        if ((m->channels_waiting & (1u << id)) != 0u && m->channel[id].next_trigger < m->next_trigger) {
-            m->next_trigger = m->channel[id].next_trigger;
-        }
+    for (uint32_t left = m->channels_waiting; left != 0u; left &= left - 1u) {
+        const uint64_t next = m->channel[lowest_bit(left)].next_trigger;
+        if (next < m->next_trigger) { m->next_trigger = next; }
     }
 }
 
 static void take_triggers(bank_machine_t *m)
 {
-    for (unsigned id = 0u; id < BANK_CHANNELS; ++id) {
+    for (uint32_t left = m->channels_waiting; left != 0u; left &= left - 1u) {
+        const unsigned id = lowest_bit(left);
         bank_channel_state_t *c = &m->channel[id];
-        if ((m->channels_waiting & (1u << id)) == 0u || c->next_trigger != m->now) { continue; }
-        if (!c->is_busy) {
-            start_block(m, id);
+        if (c->next_trigger != m->now) { continue; }
+        // between two requests of a block there is nothing left to read, and between two blocks nothing left at all.
+        if (c->to_read == 0u && (c->to_request > 0u || (m->channels_busy & (1u << id)) == 0u)) {
+            release(m, id);
         } else if (c->has_remembered) {
             c->triggers_lost++;
         } else {
@@ -81,21 +94,22 @@ static void take_triggers(bank_machine_t *m)
     find_next_trigger(m);
 }
 
-static bool port_has_beat(const bank_channel_state_t *c, unsigned port, uint64_t now)
+static inline bool port_has_beat(const bank_channel_state_t *c, unsigned port, uint64_t now)
 {
-    if (port == 0u) { return c->to_read > 0u && c->fifo_used < c->config.fifo_xacts; }
+    if (port % 2u == 0u) { return c->to_read > 0u && c->fifo_used < c->fifo_xacts; }
     return c->to_write == 0u || (c->fifo_used > 0u && c->writable_at[c->fifo_head] <= now);
 }
 
 // a port offers one beat until it is served, and only then looks for the next channel that has one.
-static bool port_offers(bank_machine_t *m, unsigned port)
+static inline bool port_offers(bank_machine_t *m, unsigned port)
 {
     if (m->port_channel[port] < BANK_CHANNELS) { return true; }
-    // the busy channels with the one after the last served in bit 0.
-    const unsigned first = m->port_last[port] + 1u;
-    uint32_t left = (m->channels_busy >> first | m->channels_busy << (BANK_CHANNELS - first)) & ((1u << BANK_CHANNELS) - 1u);
+    // the busy channels of the port's controller with the one after the last served in bit 0.
+    const unsigned base = port / 2u * BANK_PER_CONTROLLER, first = m->port_last[port] + 1u;
+    const uint32_t busy = m->channels_busy >> base & 0xFFFFu;
+    uint32_t left = (busy >> first | busy << (BANK_PER_CONTROLLER - first)) & 0xFFFFu;
     for (; left != 0u; left &= left - 1u) {
-        const unsigned id = (first + (unsigned)__builtin_ctz(left)) % BANK_CHANNELS;
+        const unsigned id = base + (first + lowest_bit(left)) % BANK_PER_CONTROLLER;
         if (port_has_beat(&m->channel[id], port, m->now)) {
             m->port_channel[port] = (uint8_t)id;
             return true;
@@ -109,12 +123,12 @@ static void port_served(bank_machine_t *m, unsigned port)
     const unsigned id = m->port_channel[port];
     bank_channel_state_t *c = &m->channel[id];
 
-    m->port_last[port] = (uint8_t)id;
+    m->port_last[port] = (uint8_t)(id % BANK_PER_CONTROLLER);
     m->port_channel[port] = BANK_CHANNELS;
-    if (port == 0u) {
-        c->writable_at[(c->fifo_head + c->fifo_used) % BANK_FIFO_XACTS] = m->now + BANK_WRITE_LATENCY;
+    if (port % 2u == 0u) {
+        c->writable_at[(c->fifo_head + c->fifo_used) % BANK_FIFO_XACTS] = m->now + m->part->write_latency_cyc;
         c->fifo_used++;
-        c->to_read--;
+        if (--c->to_read == 0u && c->to_request > 0u) { read_on(m, id); }
     } else if (c->to_write > 0u) {
         c->fifo_head = (uint8_t)((c->fifo_head + 1u) % BANK_FIFO_XACTS);
         c->fifo_used--;
@@ -122,62 +136,51 @@ static void port_served(bank_machine_t *m, unsigned port)
         if (--c->to_write == 0u) {
             c->blocks++;
             m->channels_completed |= 1u << id;
-            m->completed_channel = (uint8_t)id;
-        }
-    } else if (--c->to_fetch == 0u) {
-        if (c->config.period_cyc == 0u || c->has_remembered) {
-            c->has_remembered = false;
-            start_block(m, id);
-        } else {
-            c->is_busy = false;
+            m->completed_now |= 1u << id;
+        } else if (c->fifo_used == 0u && c->to_read == 0u) {
             m->channels_busy &= ~(1u << id);
         }
+    } else if (--c->to_fetch == 0u) {
+        m->channels_busy &= ~(1u << id);
+        read_on(m, id);
     }
 }
 
 // the banks serve the cycle now names. returns whether the CPU's beat was served.
 static inline bool step(bank_machine_t *m)
 {
-    unsigned asks[BANK_COUNT] = {0};
-    unsigned port_bank[2] = {0}, offers = 0u;
-    bool cpu_served = false;
+    uint8_t asks[BANK_MAX_BANKS] = {0};
+    uint32_t banks_asked = 0u, served = 0u;
 
-    m->completed_channel = BANK_CHANNELS;
+    m->completed_now = 0u;
     if (m->now == m->next_trigger) { take_triggers(m); }
     if (m->channels_busy != 0u) {
-        for (unsigned port = 0u; port < 2u; ++port) {
+        for (unsigned port = 0u; port < 2u * m->part->controllers; ++port) {
             if (!port_offers(m, port)) { continue; }
             const bank_channel_state_t *c = &m->channel[m->port_channel[port]];
-            port_bank[port] = (port == 0u ? c->config.source
-                               : c->to_write > 0u ? c->config.destination : c->config.descriptors) - 1u;
-            asks[port_bank[port]] |= 1u << (PORT0 + port);
-            offers |= 1u << port;
+            const unsigned region = port % 2u == 0u ? c->config.source : c->to_write > 0u ? c->config.destination : c->config.descriptors;
+            if (region == BANK_PERIPHERAL) {
+                served |= 1u << (PORT0 + port);
+                continue;
+            }
+            asks[region - 1u] |= (uint8_t)(1u << (PORT0 + port));
+            banks_asked |= 1u << (region - 1u);
         }
     }
-    if (m->cpu_waits) { asks[m->cpu_bank] |= 1u << CPU; }
-    // the ports are served after every bank has chosen, since a served read may not feed a write in the same cycle.
-    unsigned served = 0u;
-    if ((offers & 1u) != 0u) {
-        const unsigned next = arbitrate(&m->bank[port_bank[0]], asks[port_bank[0]], m->rules, m->now);
-        served |= 1u << next;
-        asks[port_bank[0]] = 0u;
+    if (m->cpu_waits) {
+        asks[m->cpu_bank] |= 1u << CPU;
+        banks_asked |= 1u << m->cpu_bank;
     }
-    if ((offers & 2u) != 0u && asks[port_bank[1]] != 0u) {
-        const unsigned next = arbitrate(&m->bank[port_bank[1]], asks[port_bank[1]], m->rules, m->now);
-        served |= 1u << next;
-        asks[port_bank[1]] = 0u;
+    for (; banks_asked != 0u; banks_asked &= banks_asked - 1u) {
+        const unsigned bank = lowest_bit(banks_asked);
+        served |= 1u << arbitrate(&m->bank[bank], asks[bank], m->rules, m->now);
     }
-    if (m->cpu_waits && asks[m->cpu_bank] != 0u) {
-        served |= 1u << arbitrate(&m->bank[m->cpu_bank], asks[m->cpu_bank], m->rules, m->now);
-    }
-    if ((served & (1u << CPU)) != 0u) {
-        m->cpu_waits = false;
-        cpu_served = true;
-    }
-    if ((served & (1u << PORT0)) != 0u) { port_served(m, 0u); }
-    if ((served & (1u << PORT1)) != 0u) { port_served(m, 1u); }
     m->is_stepped = true;
-    return cpu_served;
+    // the ports are served after every bank has chosen, since a served read may not feed a write in the same cycle.
+    for (uint32_t left = served >> PORT0 & ((1u << BANK_MAX_PORTS) - 1u); left != 0u; left &= left - 1u) { port_served(m, lowest_bit(left)); }
+    if ((served & (1u << CPU)) == 0u) { return false; }
+    m->cpu_waits = false;
+    return true;
 }
 
 static void advance(bank_machine_t *m)
@@ -186,32 +189,38 @@ static void advance(bank_machine_t *m)
     m->is_stepped = false;
 }
 
-void bank_open(bank_machine_t *m, unsigned rules)
+void bank_open(bank_machine_t *m, const bank_part_t *part, unsigned rules)
 {
     memset(m, 0, sizeof *m);
+    m->part = part;
     m->rules = rules;
     m->next_trigger = BANK_NEVER;
-    m->completed_channel = BANK_CHANNELS;
-    for (unsigned i = 0u; i < BANK_COUNT; ++i) {
-        m->bank[i].last = NOBODY;
+    for (unsigned i = 0u; i < BANK_MAX_BANKS; ++i) {
         // far enough back that no cycle follows it.
         m->bank[i].cpu_served_at = BANK_NEVER - 1u;
     }
-    for (unsigned port = 0u; port < 2u; ++port) {
+    for (unsigned port = 0u; port < BANK_MAX_PORTS; ++port) {
         m->port_channel[port] = BANK_CHANNELS;
-        m->port_last[port] = BANK_CHANNELS - 1u;
+        m->port_last[port] = BANK_PER_CONTROLLER - 1u;
     }
 }
 
-static bool is_region(uint8_t region) { return region >= 1u && region <= BANK_COUNT; }
+static bool is_region(const bank_part_t *part, uint8_t region) { return region >= 1u && region <= part->banks; }
+
+bool bank_has_channel(const bank_part_t *part, unsigned id)
+{
+    return id / BANK_PER_CONTROLLER < part->controllers &&
+           id % BANK_PER_CONTROLLER < part->controller[id / BANK_PER_CONTROLLER].channels;
+}
 
 bool bank_channel_set(bank_machine_t *m, unsigned id, const bank_channel_t *config, uint64_t first_trigger)
 {
-    if (id >= BANK_CHANNELS || first_trigger < m->now) { return false; }
-    if (config != NULL && (config->xacts_per_block == 0u || config->fifo_xacts == 0u ||
-                           config->fifo_xacts > BANK_FIFO_XACTS || config->descriptor_words == 0u ||
-                           !is_region(config->source) || !is_region(config->destination) ||
-                           !is_region(config->descriptors))) {
+    if (!bank_has_channel(m->part, id) || first_trigger < m->now) { return false; }
+    if (config != NULL && (config->xacts_per_block == 0u || config->descriptor_words == 0u ||
+                           (config->width != 1u && config->width != 2u && config->width != 4u) ||
+                           (config->xacts_per_request != 0u && config->xacts_per_block % config->xacts_per_request != 0u) ||
+                           config->source > m->part->banks || config->destination > m->part->banks ||
+                           !is_region(m->part, config->descriptors))) {
         return false;
     }
     bank_channel_state_t *c = &m->channel[id];
@@ -223,11 +232,12 @@ bool bank_channel_set(bank_machine_t *m, unsigned id, const bank_channel_t *conf
     m->channels_busy &= ~(1u << id);
     m->channels_waiting &= ~(1u << id);
     m->channels_completed &= ~(1u << id);
-    for (unsigned port = 0u; port < 2u; ++port) {
+    for (unsigned port = 0u; port < BANK_MAX_PORTS; ++port) {
         if (m->port_channel[port] == id) { m->port_channel[port] = BANK_CHANNELS; }
     }
     if (config != NULL) {
         c->config = *config;
+        c->fifo_xacts = m->part->controller[id / BANK_PER_CONTROLLER].fifo_bytes[id % BANK_PER_CONTROLLER] / config->width;
         // a trigger in a cycle the banks have already served would never be seen.
         c->next_trigger = first_trigger == m->now && m->is_stepped ? first_trigger + 1u : first_trigger;
         if (config->period_cyc != BANK_ARMED) { m->channels_waiting |= 1u << id; }
@@ -242,7 +252,7 @@ static bool interrupt_is_due(const bank_machine_t *m, const bank_interrupts_t *i
            ((m->channels_completed & interrupts->channels) != 0u || m->now >= interrupts->alarm_cyc);
 }
 
-bool bank_window(bank_machine_t *m, const bank_program_t *program, const uint8_t region[BANK_OBJECTS],
+bool bank_window(bank_machine_t *m, const bank_program_t *program, const uint8_t *region,
                  bank_interrupts_t *interrupts, uint64_t limit_cyc, bank_window_t *out)
 {
     const uint64_t start = m->now;
@@ -251,9 +261,9 @@ bool bank_window(bank_machine_t *m, const bank_program_t *program, const uint8_t
     uint64_t ready = m->now;      // the first cycle the next instruction may issue in
     bool load_waiting = false;    // the beat that waits is a load's, which holds every later instruction
 
-    if (program->length == 0u || program->iterations == 0u) { return false; }
-    for (unsigned i = 0u; i < BANK_OBJECTS; ++i) {
-        if (!is_region(region[i])) { return false; }
+    if (program->length == 0u || program->iterations == 0u || program->objects > BANK_OBJECTS) { return false; }
+    for (unsigned i = 0u; i < program->objects; ++i) {
+        if (!is_region(m->part, region[i])) { return false; }
     }
     for (;; advance(m)) {
         if (!m->is_stepped) {
@@ -279,7 +289,7 @@ bool bank_window(bank_machine_t *m, const bank_program_t *program, const uint8_t
         // the window closes in the cycle an instruction after the last one could issue. a store that still waits is served after it.
         if (iteration == program->iterations) { break; }
         const bank_instr_t *instr = &program->instr[at];
-        const bool is_access = instr->kind == BANK_LOAD || instr->kind == BANK_STORE;
+        const bool is_access = (instr->kind == BANK_LOAD || instr->kind == BANK_STORE) && instr->object != BANK_NOWHERE;
         if (is_access && m->cpu_waits) { continue; }
         ready = m->now + (instr->kind == BANK_BRANCH ? 2u : 1u);
         if (is_access) {
@@ -291,6 +301,8 @@ bool bank_window(bank_machine_t *m, const bank_program_t *program, const uint8_t
             at = 0u;
             iteration++;
         }
+        // a load that waits for no bank delays an instruction that reads its result like any other.
+        if (instr->kind == BANK_LOAD && !is_access && program->instr[at].uses_load) { ready++; }
     }
     result.window_cyc = m->now - start;
     *out = result;
@@ -302,11 +314,11 @@ static uint64_t cycles_until(uint64_t when, uint64_t now) { return when > now ? 
 static bool same_channel(const bank_channel_state_t *a, uint64_t a_now, const bank_channel_state_t *b, uint64_t b_now,
                          bool is_waiting)
 {
-    if (a->to_read != b->to_read || a->to_write != b->to_write || a->to_fetch != b->to_fetch ||
+    if (a->to_request != b->to_request || a->to_read != b->to_read || a->to_write != b->to_write || a->to_fetch != b->to_fetch ||
         a->fifo_used != b->fifo_used || a->has_remembered != b->has_remembered ||
         (is_waiting && a->next_trigger - a_now != b->next_trigger - b_now) ||
-        a->config.xacts_per_block != b->config.xacts_per_block || a->config.period_cyc != b->config.period_cyc ||
-        a->config.fifo_xacts != b->config.fifo_xacts || a->config.descriptor_words != b->config.descriptor_words ||
+        a->config.xacts_per_block != b->config.xacts_per_block || a->config.xacts_per_request != b->config.xacts_per_request || a->config.period_cyc != b->config.period_cyc ||
+        a->config.width != b->config.width || a->config.descriptor_words != b->config.descriptor_words ||
         a->config.source != b->config.source || a->config.destination != b->config.destination ||
         a->config.descriptors != b->config.descriptors) {
         return false;
@@ -322,15 +334,15 @@ static bool same_channel(const bank_channel_state_t *a, uint64_t a_now, const ba
 
 bool bank_same_state(const bank_machine_t *a, const bank_machine_t *b)
 {
-    if (a->is_stepped != b->is_stepped || a->rules != b->rules || a->cpu_waits != b->cpu_waits ||
+    if (a->part != b->part || a->is_stepped != b->is_stepped || a->rules != b->rules || a->cpu_waits != b->cpu_waits ||
         (a->cpu_waits && a->cpu_bank != b->cpu_bank) || a->channels_busy != b->channels_busy ||
         a->channels_waiting != b->channels_waiting) {
         return false;
     }
-    for (unsigned port = 0u; port < 2u; ++port) {
+    for (unsigned port = 0u; port < BANK_MAX_PORTS; ++port) {
         if (a->port_channel[port] != b->port_channel[port] || a->port_last[port] != b->port_last[port]) { return false; }
     }
-    for (unsigned i = 0u; i < BANK_COUNT; ++i) {
+    for (unsigned i = 0u; i < BANK_MAX_BANKS; ++i) {
         if (a->bank[i].last != b->bank[i].last || a->bank[i].is_turning != b->bank[i].is_turning ||
             (a->bank[i].cpu_served_at == a->now) != (b->bank[i].cpu_served_at == b->now)) {
             return false;
@@ -350,7 +362,7 @@ bool bank_same_state(const bank_machine_t *a, const bank_machine_t *b)
 typedef struct {
     bank_machine_t from;
     uint32_t blocks, limit;     // the pattern starts again from the current state every time blocks reaches limit
-    struct { uint64_t after_cyc; uint8_t channel; } ended[PATTERN_BLOCKS];
+    struct { uint64_t after_cyc; uint32_t channels; } ended[PATTERN_BLOCKS];
 } pattern_t;
 
 // call the handlers that are due up to and including last, during which no block ends.
@@ -379,7 +391,7 @@ static void repeat(bank_machine_t *m, const pattern_t *pattern, uint64_t until, 
             const uint64_t ends = start + i * length + pattern->ended[k].after_cyc;
             take_interrupts(m, interrupts, ends - 1u, handler_ends);
             m->now = ends;
-            m->channels_completed |= 1u << pattern->ended[k].channel;
+            m->channels_completed |= pattern->ended[k].channels;
         }
     }
     take_interrupts(m, interrupts, start + skipped - 1u, handler_ends);
@@ -401,7 +413,7 @@ static bool pattern_repeats(pattern_t *pattern, const bank_machine_t *m)
 {
     if (pattern->limit > 0u) {
         pattern->ended[pattern->blocks].after_cyc = m->now - pattern->from.now;
-        pattern->ended[pattern->blocks].channel = m->completed_channel;
+        pattern->ended[pattern->blocks].channels = m->completed_now;
         pattern->blocks++;
         if (bank_same_state(m, &pattern->from)) { return true; }
     }
@@ -423,7 +435,7 @@ void bank_sleep(bank_machine_t *m, uint64_t until, bank_interrupts_t *interrupts
     pattern.limit = 0u;
     for (;; advance(m)) {
         if (!m->is_stepped) { (void)step(m); }
-        if (looks_for_pattern && m->completed_channel < BANK_CHANNELS && m->now < until &&
+        if (looks_for_pattern && m->completed_now != 0u && m->now < until &&
             pattern_repeats(&pattern, m)) {
             repeat(m, &pattern, until, interrupts, &handler_ends);
             looks_for_pattern = false;

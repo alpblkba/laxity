@@ -1,4 +1,5 @@
-// the board's serial port without a board: a pseudo terminal that carries framed telemetry from the production writer at 50 passes per second, the status lines once a second, and the console alphabet.
+// the serial port of the firmware in firmware/stm32u585 on the STM32U585, without a board. the addresses, the knobs, the console alphabet and the status lines below are that firmware's, and another firmware needs a program of its own.
+// it is a pseudo terminal that carries framed telemetry from the production writer at 50 passes per second, the status lines once a second, and the console alphabet.
 //
 //     virtual_board        prints the path of its port on standard output, and answers there until it is stopped
 //
@@ -8,7 +9,6 @@
 #define _DARWIN_C_SOURCE
 #define _DEFAULT_SOURCE
 
-#include "counters_dwt.h"
 #include "memory_map.h"
 #include "qos/telemetry.h"
 #include "scenarios.h"
@@ -26,7 +26,7 @@
 
 #define HEADER_ORIGIN_SIMULATED (1u << 2)
 
-// the exporter wakes every 10 ms, a pass starts every other time, and a pass starts up to 215,632 cycles late, as in the capture vboard.h names.
+// the exporter wakes every 10 ms, a pass starts every other time, and a pass starts up to 215,632 cycles late, as in the capture scenarios.h names.
 #define TICK_NS          10000000L
 #define TICKS_PER_PASS   2u
 #define TICKS_PER_STATUS 100u
@@ -119,7 +119,7 @@ static void note_block(uint8_t id) { s.is_block_done[id] = true; }
 // as the firmware counts them: a flag per channel that is looked at once per pass, so blocks that end between two looks count once.
 static uint32_t blocks_seen(void)
 {
-    for (uint32_t id = LAXITY_SIM_STRESS_CHANNEL; id < BANK_CHANNELS; ++id) {
+    for (uint32_t id = LAXITY_SIM_STRESS_CHANNEL; id < LAXITY_SIM_STRESS_CHANNEL + LAXITY_SIM_STRESS_CHANNELS; ++id) {
         s.blocks_seen += s.is_block_done[id];
         s.is_block_done[id] = false;
     }
@@ -144,11 +144,11 @@ static void boot(uint8_t stack_region)
     s.knobs.stack_region = stack_region;
     s.boots++;
     const vb_config_t config = {
-        s.boots, { [BANK_STACK] = s_stack[stack_region - 1u], [BANK_BUFFER] = s_buffer[0] }, VB_TICK_PERIOD_CYC, VB_TICK_COST_CYC,
+        vb_part_named(LAXITY_SIM_PART), s.boots, { [BANK_STACK] = s_stack[stack_region - 1u], [BANK_BUFFER] = s_buffer[0] }, LAXITY_SIM_TICK_PERIOD_CYC, LAXITY_SIM_TICK_COST_CYC,
     };
     must(vb_open(&config), "its configuration");
-    for (uint8_t id = LAXITY_SIM_STRESS_CHANNEL; id < BANK_CHANNELS; ++id) { must(vb_on_block(id, note_block, 0u), "a handler"); }
-    qos_telemetry_init(VB_CLOCK_HZ, VB_CLOCK_HZ, HEADER_ORIGIN_SIMULATED);
+    for (uint8_t id = LAXITY_SIM_STRESS_CHANNEL; id < LAXITY_SIM_STRESS_CHANNEL + LAXITY_SIM_STRESS_CHANNELS; ++id) { must(vb_on_block(id, note_block, 0u), "a handler"); }
+    qos_telemetry_init(LAXITY_SIM_CLOCK_HZ, LAXITY_SIM_CLOCK_HZ, HEADER_ORIGIN_SIMULATED);
     qos_telemetry_set_placements(table, labels);
     s.random = s.boots;
     s.opened = qos_cyc_now();
@@ -162,7 +162,7 @@ static void boot(uint8_t stack_region)
 static void set_m2m(void)
 {
     const uint32_t source = s_arena[(s.knobs.data_region - 1u) % 3u] + 4096u;
-    const vb_channel_t channel = { source, source + M2M_BYTES, M2M_NODE, M2M_BYTES, 0u, 4u, 6u };
+    const vb_channel_t channel = { source, source + M2M_BYTES, M2M_NODE, M2M_BYTES, 0u, 0u, 4u, 6u };
 
     must(vb_channel_set(M2M_CHANNEL, s.knobs.is_m2m_held ? &channel : NULL), "the held channel");
 }
@@ -173,11 +173,11 @@ static void set_point(uint8_t point)
     s.point = point;
     bank_channel_t asked = {0};
     const uint32_t channels = laxity_sim_sweep_point(s.knobs.sweep, point, &asked);
-    for (uint32_t i = 0u; i < BANK_CHANNELS - LAXITY_SIM_STRESS_CHANNEL; ++i) {
+    for (uint32_t i = 0u; i < LAXITY_SIM_STRESS_CHANNELS; ++i) {
         const uint32_t source = s_data[s.knobs.data_region - 1u] + i * 1024u;
         const uint8_t width = laxity_sweeps[s.knobs.sweep].pt[channels == 0u ? 0u : point - 1u].width;
         const vb_channel_t channel = {
-            source, source + 0x1800u, s_nodes[s.knobs.node_region - 1u] + i * 32u, asked.xacts_per_block * width, asked.period_cyc, width, 8u,
+            source, source + 0x1800u, s_nodes[s.knobs.node_region - 1u] + i * 32u, asked.xacts_per_block * width, 0u, asked.period_cyc, width, 8u,
         };
         must(vb_channel_set((uint8_t)(LAXITY_SIM_STRESS_CHANNEL + i), i < channels ? &channel : NULL), "a sweep point");
     }
@@ -216,7 +216,7 @@ static void run_pass(void)
     const uint8_t point = s.schedule[s.entry++];
     set_point(point);
     const uint32_t start = qos_cyc_now();
-    must(vb_run(&(bank_program_t){ bank_read_loop, BANK_READ_LOOP_LENGTH, s.words * s.repeats / LOADS_PER_ITERATION }), "a window");
+    must(vb_run(&(bank_program_t){ bank_read_loop, BANK_READ_LOOP_LENGTH, s.words * s.repeats / LOADS_PER_ITERATION, 2u }), "a window");
     const uint32_t end = qos_cyc_now();
     s.cycles = qos_cyc_delta(start, end);
     const qos_infer_record_t record = {
@@ -289,7 +289,7 @@ static void say_status(void)
     say("sensors acc=0 env=0(inst0) samples=0 window=filling peak_mg=0 temp_c=0.0 mic=0 bufs=0 mic_peak=0\r\n");
     say("net started=0 export=0 rc=0 ip=0.0.0.0 sent=0 failed=0\r\n");
     say("telemetry v%u cyccnt_hz=%u stall_avail=0 null_read_med=0 null_read_p99=0 null_push_med=0 null_push_p99=0 n=0\r\n",
-        QOS_TELEMETRY_VERSION, VB_CLOCK_HZ);
+        QOS_TELEMETRY_VERSION, LAXITY_SIM_CLOCK_HZ);
 }
 
 static bool open_port(void)

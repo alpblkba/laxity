@@ -1,6 +1,6 @@
 // the virtual board against the captures it is modelled on, and against its own truth record.
 
-#include "counters_dwt.h"
+#include "scenarios.h"
 #include "vboard.h"
 
 #include <stdio.h>
@@ -18,7 +18,8 @@
 #define RECORDED_WINDOWS  3767u
 #define RECORDED_LOW      1219u
 
-static const bank_program_t s_read_loop = { bank_read_loop, BANK_READ_LOOP_LENGTH, 1024u };
+static const bank_program_t s_read_loop = { bank_read_loop, BANK_READ_LOOP_LENGTH, 1024u, 2u };
+static const vb_part_t *s_part;
 static int s_failures;
 static uint32_t s_random = 1u;
 
@@ -40,13 +41,13 @@ static uint32_t below(uint32_t limit)
 
 static void open_board(uint32_t seed, uint32_t stack, uint32_t buffer, uint32_t tick_cyc)
 {
-    const vb_config_t config = { seed, { [BANK_STACK] = stack, [BANK_BUFFER] = buffer }, tick_cyc, VB_TICK_COST_CYC };
+    const vb_config_t config = { s_part, seed, { [BANK_STACK] = stack, [BANK_BUFFER] = buffer }, tick_cyc, LAXITY_SIM_TICK_COST_CYC };
     check("the board opens", vb_open(&config), true);
 }
 
 static vb_channel_t stress_in(uint32_t base, uint32_t period_cyc)
 {
-    return (vb_channel_t){ base, base + 256u, SRAM4, 256u, period_cyc, 4u, 8u };
+    return (vb_channel_t){ base, base + 256u, SRAM4, 256u, 0u, period_cyc, 4u, 8u };
 }
 
 // sleep until the next pass is due, as late as the recorded ones start. pass counts from 0.
@@ -61,7 +62,7 @@ static void the_quiet_read_loop_falls_into_the_two_recorded_groups(void)
     const uint32_t windows = 4000u;
     uint32_t low = 0u, high = 0u;
 
-    open_board(1u, SRAM1, SRAM1, VB_TICK_PERIOD_CYC);
+    open_board(1u, SRAM1, SRAM1, LAXITY_SIM_TICK_PERIOD_CYC);
     const uint32_t opened = qos_cyc_now();
     for (uint32_t i = 0u; i < windows; ++i) {
         sleep_to_pass(i + 1u, opened);
@@ -69,7 +70,7 @@ static void the_quiet_read_loop_falls_into_the_two_recorded_groups(void)
         check("a window runs", vb_run(&s_read_loop), true);
         const uint32_t length = qos_cyc_delta(start, qos_cyc_now());
         low += length == 107520u;
-        high += length == 107520u + VB_TICK_COST_CYC;
+        high += length == 107520u + LAXITY_SIM_TICK_COST_CYC;
     }
     check("every window is in one of two groups", low + high, windows);
     const double share = 100.0 * low / windows, recorded = 100.0 * RECORDED_LOW / RECORDED_WINDOWS;
@@ -95,13 +96,13 @@ static uint32_t spread(uint32_t seed, bool restarts_the_timer)
 
     check("the synthetic stream is made", bank_synthetic(stream, LENGTH, &shape), true);
     s_random = seed;
-    open_board(seed, SRAM2, SRAM1, VB_TICK_PERIOD_CYC);
+    open_board(seed, SRAM2, SRAM1, LAXITY_SIM_TICK_PERIOD_CYC);
     check("the channel starts", vb_channel_set(STRESS, &channel), true);
     const uint32_t opened = qos_cyc_now();
     for (uint32_t i = 0u; i < PASSES; ++i) {
         sleep_to_pass(i + 1u, opened);
         if (restarts_the_timer) { check("the channel restarts", vb_channel_set(STRESS, &channel), true); }
-        check("a window runs", vb_run(&(bank_program_t){ stream, LENGTH, 1u }), true);
+        check("a window runs", vb_run(&(bank_program_t){ stream, LENGTH, 1u, 2u }), true);
         // the periodic interrupt adds the same to both, and is not what is asked here.
         length[i] = (uint32_t)(vb_truth()->length_cyc - vb_truth()->interrupt_cyc);
     }
@@ -154,7 +155,7 @@ static void channels_run_between_windows_and_the_truth_counts_them(void)
 {
     const vb_channel_t channel = stress_in(SRAM1, 1600u);
 
-    open_board(4u, SRAM2, SRAM1, VB_TICK_PERIOD_CYC);
+    open_board(4u, SRAM2, SRAM1, LAXITY_SIM_TICK_PERIOD_CYC);
     check("the channel starts", vb_channel_set(STRESS, &channel), true);
     check("a handler is taken", vb_on_block(STRESS, note_block, 40u), true);
     s_ended = 0u;
@@ -172,7 +173,7 @@ static void channels_run_between_windows_and_the_truth_counts_them(void)
     check("the truth counts the blocks of the window", blocks >= truth->length_cyc / 1600u && blocks <= truth->length_cyc / 1600u + 1u, true);
     check("and the handler saw them", s_ended + 1u >= blocks && s_ended <= blocks, true);
     check("a block is 64 transactions", (truth->xacts[STRESS] + 63u) / 64u >= blocks && truth->xacts[STRESS] / 64u <= blocks + 1u, true);
-    check("the handlers cost what they were given", (truth->interrupt_cyc - s_ended * 40u) % VB_TICK_COST_CYC, 0u);
+    check("the handlers cost what they were given", (truth->interrupt_cyc - s_ended * 40u) % LAXITY_SIM_TICK_COST_CYC, 0u);
     check("the truth knows the regions", truth->object_region[BANK_STACK] * 10u + truth->object_region[BANK_BUFFER], 21u);
     check("the CPU waited in the bank of the buffer", truth->cpu_wait_cyc[0] > 0u, true);
     check("and not in the bank of the stack", truth->cpu_wait_cyc[1], 0u);
@@ -180,8 +181,8 @@ static void channels_run_between_windows_and_the_truth_counts_them(void)
 
 static void illegal_requests_are_refused(void)
 {
-    const vb_config_t outside = { 1u, { 0x20000000u, 0x30000000u }, 0u, 0u };
-    const vb_config_t starved = { 1u, { SRAM1, SRAM1 }, 200u, 200u };
+    const vb_config_t outside = { s_part, 1u, { 0x20000000u, 0x30000000u }, 0u, 0u };
+    const vb_config_t starved = { s_part, 1u, { SRAM1, SRAM1 }, 200u, 200u };
     vb_channel_t c = stress_in(SRAM1, 1600u);
 
     check("an object outside every region", vb_open(&outside), false);
@@ -205,6 +206,7 @@ static void illegal_requests_are_refused(void)
 
 int main(void)
 {
+    s_part = vb_part_named(LAXITY_SIM_PART);
     the_quiet_read_loop_falls_into_the_two_recorded_groups();
     restarting_the_timer_narrows_the_windows();
     a_wrap_inside_a_window_is_flagged();

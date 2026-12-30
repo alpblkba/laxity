@@ -5,6 +5,9 @@ cd "$(dirname "$0")/../.."
 
 ./tools/laxity-sim/build.sh >/dev/null
 build/laxity-sim/bank_test
+build/laxity-sim/part_test
+build/laxity-sim/program_test tools/laxity-sim/programs
+python3 tools/laxity-sim/record_test.py
 python3 tools/laxity-sim/exam.py
 python3 tools/laxity-sim/self_test.py
 

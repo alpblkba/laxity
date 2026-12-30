@@ -1,0 +1,15 @@
+laxity program 1
+function qos_telemetry_push
+arguments 939524096
+source c9d2c1ee685224ea10b2d9623fafc66c6748f7de10dfe8b5b45f510e5ece5687 runtime/telemetry.c
+compiler arm-none-eabi-gcc (GNU Tools for STM32 14.3.rel1.20251027-0700) 14.3.1 20250623
+flags -mcpu=cortex-m33 -mfpu=fpv5-sp-d16 -mfloat-abi=hard -Wall -fdata-sections -ffunction-sections -fstack-usage -O0 -g3 -std=gnu11 -Iinclude -Ibench/kernels -Iplatform/cortex-m33
+object stack
+object record
+object ring
+returned 1
+instructions 82
+cycles 105
+code
+s0 s0 s0 a a s0 l0 a+ b (l- s0+ l0 l2+ s0+ l0 s0+)*2 l- l2+ a+ s2 a a s0 l0 l0 a+ a b l0 a+ l- a a l0 a a (l1 l1 l1 l1 s2+ s2 s2 s2)*2 l0 a+ l- a a l0 s2+ l- s0+ l0 a+ s0 l0 l0 s2+ a a a a l0 l0 l0 b
+end

@@ -1,0 +1,17 @@
+laxity program 1
+function qos_null_probe_run
+arguments 939524096
+source 192637dbad4f759b7d21e068c7e52d71dee1c2487b0e3105a22a374dfc286f75 bench/kernels/null_probe.c
+source c9d2c1ee685224ea10b2d9623fafc66c6748f7de10dfe8b5b45f510e5ece5687 runtime/telemetry.c
+source 123b4368e748a61ea7e7cf0614ee6e615c8dd2693ad26756a56267fd2355c9df platform/cortex-m33/counters_dwt.c
+compiler arm-none-eabi-gcc (GNU Tools for STM32 14.3.rel1.20251027-0700) 14.3.1 20250623
+flags -mcpu=cortex-m33 -mfpu=fpv5-sp-d16 -mfloat-abi=hard -Wall -fdata-sections -ffunction-sections -fstack-usage -O0 -g3 -std=gnu11 -Iinclude -Ibench/kernels -Iplatform/cortex-m33
+object stack
+object result
+object data
+returned 14 14 123 123 128
+instructions 32483
+cycles 43596
+code
+s0 s0 s0 s0 a a s0 a a s0 s0 s0 s0 s0 a a a a b a a (a b s0 b)*32 a a b a s0 b (l0 a+ b (b s0 a l- l-+ a+ a l0 b s0)*2 l0 l0 b s0 a a s0 s0 l0 l0 a+ a a a l0 b a l- l0 s2+ l0 a+ s0)*128 l0 a+ a a s0 b l0 a+ b l0 a+ a a b s0 a a (l- s0+ a s0 l0 l0 s2+)*4 a a a l0 (b b s0 a l- l-+ a+ a l0 b s0 a a b s0 s0 s0 a a s0 l0 a+ b (l- s0+ l0 l2+ s0+ l0 s0+)*2 l- l2+ a+ s2 a a s0 l0 l0 a+ a b l0 a+ l- a a l0 a a (l0 l0 l0 l0 s2+ s2 s2 s2)*2 l0 a+ l- a a l0 s2+ l- s0+ l0 a+ s0 l0 l0 s2+ a a a a l0 l0 l0 b b s0 a l- l-+ a+ a l0 b s0 l0 l0 b s0 a a s0 s0 l0 l0 a+ a a a l0 b a l- l0 s2+ l0 a+ s0 l0 a+ b l0 a+ a)*32 a b s0 a a (l- s0+ a s0 l0 l0 s2+)*4 a a a l0 (b b s0 a l- l-+ a+ a l0 b s0 a a b s0 s0 s0 a a s0 l0 a+ b (l- s0+ l0 l2+ s0+ l0 s0+)*2 l- l2+ a+ s2 a a s0 l0 l0 a+ a b l0 a+ l- a a l0 a a (l0 l0 l0 l0 s2+ s2 s2 s2)*2 l0 a+ l- a a l0 s2+ l- s0+ l0 a+ s0 l0 l0 s2+ a a a a l0 l0 l0 b b s0 a l- l-+ a+ a l0 b s0 l0 l0 b s0 a a s0 s0 l0 l0 a+ a a a l0 b a l- l0 s2+ l0 a+ s0 l0 a+ b l0 a+ a)*32 a b s0 a a (l- s0+ a s0 l0 l0 s2+)*4 a a a l0 (b b s0 a l- l-+ a+ a l0 b s0 a a b s0 s0 s0 a a s0 l0 a+ b (l- s0+ l0 l2+ s0+ l0 s0+)*2 l- l2+ a+ s2 a a s0 l0 l0 a+ a b l0 a+ l- a a l0 a a (l0 l0 l0 l0 s2+ s2 s2 s2)*2 l0 a+ l- a a l0 s2+ l- s0+ l0 a+ s0 l0 l0 s2+ a a a a l0 l0 l0 b b s0 a l- l-+ a+ a l0 b s0 l0 l0 b s0 a a s0 s0 l0 l0 a+ a a a l0 b a l- l0 s2+ l0 a+ s0 l0 a+ b l0 a+ a)*32 a b s0 a a (l- s0+ a s0 l0 l0 s2+)*4 a a a l0 (b b s0 a l- l-+ a+ a l0 b s0 a a b s0 s0 s0 a a s0 l0 a+ b (l- s0+ l0 l2+ s0+ l0 s0+)*2 l- l2+ a+ s2 a a s0 l0 l0 a+ a b l0 a+ l- a a l0 a a (l0 l0 l0 l0 s2+ s2 s2 s2)*2 l0 a+ l- a a l0 s2+ l- s0+ l0 a+ s0 l0 l0 s2+ a a a a l0 l0 l0 b b s0 a l- l-+ a+ a l0 b s0 l0 l0 b s0 a a s0 s0 l0 l0 a+ a a a l0 b a l- l0 s2+ l0 a+ s0 l0 a+ b l0 a+ a)*31 b b s0 a l- l-+ a+ a l0 b s0 a a b s0 s0 s0 a a s0 l0 a+ b (l- s0+ l0 l2+ s0+ l0 s0+)*2 l- l2+ a+ s2 a a s0 l0 l0 a+ a b l0 a+ l- a a l0 a a (l0 l0 l0 l0 s2+ s2 s2 s2)*2 l0 a+ l- a a l0 s2+ l- s0+ l0 a+ s0 l0 l0 s2+ a a a a l0 l0 l0 b b s0 a l- l-+ a+ a l0 b s0 l0 l0 b s0 a a s0 s0 l0 l0 a+ a a a l0 b a l- l0 s2+ l0 a+ s0 l0 a+ a b s0 a a (l- s0+ a s0 l0 l0 s2+)*4 a a a l0 b a l- b s0 a a s0 s0 a s0 b (l0 l0 a+ b l0 a+ l0 a+ l2 s0+ l0 s0+ b l0 a+ a l0 a+ a a l0 a+ l2 l0 a+ a l0 a+ l0 a+ l0 s2+ l0 a+ s0)*127 l0 l0 a+ a a a a a l0 b a l- b s0 a a s0 s0 a s0 b (l0 l0 a+ b l0 a+ l0 a+ l2 s0+ l0 s0+ b l0 a+ a l0 a+ a a l0 a+ l2 l0 a+ a l0 a+ l0 a+ l0 s2+ l0 a+ s0)*127 l0 l0 a+ a a a a a l0 b a s0 (l- l2+ s0+)*4 l0 a+ a l0 l0 l0 l0 s1+ s1 s1 s1 l0 s1+ l0 a a l0 l0 l0 l0
+end

@@ -1,0 +1,14 @@
+laxity program 1
+function qos_read_loop
+arguments 939524096 16384 1
+source f9defbd3494362f4aef1439ce7bcf2beffcaa76043cea9b6949eac5cb85278ca bench/kernels/read_loop.c
+compiler arm-none-eabi-gcc (GNU Tools for STM32 14.3.rel1.20251027-0700) 14.3.1 20250623
+flags -mcpu=cortex-m33 -mfpu=fpv5-sp-d16 -mfloat-abi=hard -Wall -fdata-sections -ffunction-sections -fstack-usage -O0 -g3 -std=gnu11 -Iinclude -Ibench/kernels -Iplatform/cortex-m33
+object stack
+object buffer
+returned 0
+instructions 159782
+cycles 215088
+code
+s0 a a s0 s0 s0 a s0 l0 a+ s0 (a s0 b l0 l0 a+ b)*2 (l0 a+ (l0 a+ l1 l0 a+ s0 l0 a+ a)*7 l0 a+ l1 l0 a+ s0 l0 a+ s0 l0 l0 a+ b)*2047 l0 a+ (l0 a+ l1 l0 a+ s0 l0 a+ a)*7 l0 a+ l1 l0 a+ s0 (l0 a+ s0 l0 l0 a+ a)*2 l0 a+ a a l0 b
+end

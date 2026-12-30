@@ -79,6 +79,8 @@ class Board:
         self.read_for(0.1 + 0.02 * len(keys))
         self.seen = b""
         while b"\ntelemetry v" not in self.seen or b"infer " not in self.seen.split(b"\ntelemetry v")[-2]:
+            if self.process.poll() is not None:
+                raise AssertionError("the virtual board ended with exit %d" % self.process.returncode)
             self.read_for(0.1)
         text = self.seen.decode("latin1")
         return {m.group(1): m.group(0) for m in re.finditer(r"(infer|placement|stress|sensors|net|telemetry) [^\r\n]*(?=\r\n)", text)}

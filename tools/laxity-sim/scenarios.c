@@ -1,3 +1,4 @@
+// the placements and the sweeps of the firmware in firmware/stm32u585. another firmware has other ones.
 #include "scenarios.h"
 
 #include <string.h>
@@ -95,8 +96,8 @@ uint32_t laxity_sim_sweep_point(uint32_t sweep, uint32_t point, bank_channel_t *
     *channel = (bank_channel_t){
         .xacts_per_block = laxity_sweeps[sweep].pt[point - 1u].block_bytes / width,
         .period_cyc = hz == QOS_STRESS_TRIGGER_ARMED ? BANK_ARMED : hz == 0u ? 0u : LAXITY_SIM_CLOCK_HZ / hz,
-        // channels 12 to 15 have a FIFO of 32 bytes, and a 2D node is eight words.
-        .fifo_xacts = (uint8_t)(32u / width),
+        .width = (uint8_t)width,
+        // a 2D node.
         .descriptor_words = 8u,
     };
     return laxity_sweeps[sweep].pt[point - 1u].channels;

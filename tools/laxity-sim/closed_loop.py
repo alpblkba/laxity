@@ -37,6 +37,7 @@ PLACEMENTS = {"buffer": ("sram1", "sram2", "sram1"), "stack": ("sram2", "sram1",
 # the points of the bandwidth sweep in transactions per second, which are the edges of the rate bands.
 EDGES = tuple(rate for _, rate in campaign_report.RATES[SWEEP][1:])
 CHANNELS = {"one": "one channel", "pair": "two on one trigger", "drift": "two on their own triggers"}
+# a block of 1 is a memory copy here, with a descriptor read after every transaction. a peripheral that moves one item per request costs less than those rows say, because it touches the bank once per transaction and reads its descriptor only when the block ends. part_test.c prints what it costs.
 # (overlap, channels, transactions per block, lower edge of the rate band in M transactions per second) to the worst cost in it as a multiple of the audit's high end, rounded up. some short blocks cost so much because their trigger locks to the read loop: with one transaction every 37 cycles an iteration settles at 111 cycles, which is three periods, and every trigger meets the same instruction.
 KNOWN_ABOVE = {
     ("buffer", "one", 1, 3.2): 6.39, ("buffer", "one", 1, 6.4): 5.40, ("buffer", "one", 1, 12.8): 2.77, ("buffer", "one", 1, 25.6): 1.39,

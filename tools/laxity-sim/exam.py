@@ -25,6 +25,8 @@ from coefficient_ranges import CLOCK_HZ
 INFERENCE_CELLS = ROOT / "bench" / "sweeps" / "cells.tsv"
 BIN = ROOT / "build" / "laxity-sim" / "bank_cells"
 ELF = ROOT / "build" / "target" / "laxity-u585.elf"
+# the part the points were recorded on.
+PART = "stm32u585"
 KEEP_GRANT, IDLE_CYCLE = 1, 2
 RULES = KEEP_GRANT | IDLE_CYCLE
 PHASES = 8
@@ -33,15 +35,17 @@ LOADS_PER_ITERATION = 8
 TOLERANCE = {"median": 2.5, "p90": 8.0, "worst": 20.0}
 # percent, on every point with two channels running, except the one the write latency was chosen on.
 TWO_CHANNEL_TOLERANCE = 8.0
-# GPDMA1 channels 12 to 15 have a FIFO of 32 bytes and run a 2D node of eight words. channel 1, which gpdma_m2m uses, has one of 8 bytes and runs a linear node of six words, four bytes at a time.
-STRESS_CHANNEL, STRESS_FIFO_BYTES, STRESS_NODE_WORDS = 12, 32, 8
+# GPDMA1 channels 12 to 15 run a 2D node of eight words. channel 1, which gpdma_m2m uses, runs a linear node of six words, four bytes at a time.
+STRESS_CHANNEL, STRESS_NODE_WORDS = 12, 8
 # the inference's access sequence is under ST's licence and unknown here, so synthetic streams stand in for it. each shape is one group of stack accesses, as runs and accesses in a run, and the streams are tuned on two costs in cycles per block at one rate.
 SHAPES = ((1, 4), (6, 2), (8, 4), (4, 6))
 TUNED_KHZ, TUNED_ARENA, TUNED_STACK = 400, 9.15, 6.4
 # percent, on what the streams then pay for the descriptor page, against the board's median for the image and the rate.
 SYNTHETIC_TOLERANCE = 20.0
 KNOWN_MISS = ("stack", 800)
-SECOND_CHANNEL = "1 %d %d 2 6 %s %s 3"
+# the loop as the compiler made it, recorded by record.py, for the points it was recorded for: 8,192 loads, as eight passes over 1,024 words.
+RECORDED_LOADS, RECORDED_LOOP = 8192, "file tools/laxity-sim/programs/read_loop_1024x8.txt"
+SECOND_CHANNEL = "1 %d 0 %d 4 6 %s %s 3"
 
 
 def windows(lines):
@@ -49,7 +53,7 @@ def windows(lines):
     jobs = min(os.cpu_count() or 1, len(lines))
 
     def run(k):
-        out = subprocess.run([str(BIN)], input="".join(lines[k::jobs]), capture_output=True, text=True)
+        out = subprocess.run([str(BIN), PART], input="".join(lines[k::jobs]), capture_output=True, text=True, cwd=ROOT)
         if out.returncode:
             sys.exit(out.stderr)
         return [int(line.split()[0]) for line in out.stdout.splitlines()]
@@ -64,7 +68,7 @@ def windows(lines):
 def channels_of(c):
     """the channels of a cell as bank_cells reads them."""
     data = c["aggressor"][-1]
-    stress = ["%d %d %d %d %d %s %s %s" % (STRESS_CHANNEL + i, c["xacts_per_block"], c["period_cyc"], STRESS_FIFO_BYTES // c["width"],
+    stress = ["%d %d 0 %d %d %d %s %s %s" % (STRESS_CHANNEL + i, c["xacts_per_block"], c["period_cyc"], c["width"],
                                            STRESS_NODE_WORDS, data, data, c["descriptors"][-1]) for i in range(c["channels"])]
     if c.get("has_second"):
         stress.append(SECOND_CHANNEL % (c["second_xacts_per_block"], c["second_period_cyc"], *2 * c["second_region"][-1]))
@@ -283,12 +287,18 @@ def main():
     line("  buffer only", pick("buffer"))
     line("  both", pick("both"))
     line("  outside the 28 configurations of the first rule search", [r["error"] for r in shared if not r["seen"]])
-    line("only the descriptor page shares a bank, a known limit", pick("descriptors"))
+    line("only the descriptor page shares a bank", pick("descriptors"))
     for objects in ("stack", "buffer"):
         other = "buffer" if objects == "stack" else "stack"
         group = [r for r in rows if r["kind"] == "descriptors" and r["descriptors"] == r[objects] != r[other]]
         line("  %s only" % objects, [r["error"] for r in group])
     line("  both", [r["error"] for r in rows if r["kind"] == "descriptors" and r["buffer"] == r["stack"]])
+    print("\nthe same errors as a share of the measured window, which is what a prediction of a window is off by. a block of the descriptor page costs a few cycles, so an error that is large beside that cost is small beside the window")
+    print("  %-58s %5s %8s %8s %8s" % ("points", "count", "median", "p90", "worst"))
+    of_window = lambda group: [100 * abs(r["simulated_cyc"] - r["delta_cyc"]) / r["median_cyc"] for r in group]
+    line("every point with one channel swept", of_window(rows))
+    line("data shares a bank", of_window(shared))
+    line("only the descriptor page shares a bank", of_window([r for r in rows if r["kind"] == "descriptors"]))
     free = [r for r in rows if r["kind"] == "none"]
     print("  nothing shares a bank, %d points: measured %d to %d cycles, SIMULATED %d to %d" % (
         len(free), min(r["delta_cyc"] for r in free), max(r["delta_cyc"] for r in free),
@@ -297,6 +307,12 @@ def main():
     print("\nthe %d points whose data shares a bank, SIMULATED with one rule removed" % len(shared))
     for name, rules in (("without the kept grant", RULES & ~KEEP_GRANT), ("without the idle cycle", RULES & ~IDLE_CYCLE)):
         line(name, errors(shared, simulate(shared, rules)))
+
+    # the call, the two outer loops and the return are in the recording and not in the table.
+    recorded = [r for r in shared if r["loads"] == RECORDED_LOADS]
+    print("\nthe %d of them with %s loads, SIMULATED with the recorded loop beside the table" % (len(recorded), format(RECORDED_LOADS, ",")))
+    line("the table", [r["error"] for r in recorded])
+    line("the recorded loop", errors(recorded, simulate([{**r, "program": RECORDED_LOOP} for r in recorded])))
 
     gated = [r for r in shared if r["period_cyc"]]
     for r in gated:

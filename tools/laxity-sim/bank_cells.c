@@ -1,12 +1,12 @@
 // runs the read loop or a synthetic stream through the bank model once per line of standard input, so that the Python checks can ask for many cells without a binding.
 //
-//     bank_cells < cells     one line per cell: PROGRAM STACK BUFFER ITERATIONS PHASE RULES, then for every channel ID XACTS PERIOD FIFO WORDS SOURCE DESTINATION DESCRIPTORS
-//     bank_cells --program   print the instruction table
+//     bank_cells PART < cells   one line per cell: PROGRAM STACK BUFFER ITERATIONS PHASE RULES, then for every channel ID XACTS REQUEST PERIOD WIDTH WORDS SOURCE DESTINATION DESCRIPTORS
+//     bank_cells --program      print the instruction table
 //
-// PROGRAM is read, or synthetic and RUNS ACCESSES ARENA STACK SEED as in bank_synthetic_t, whose stream has STREAM_LENGTH instructions.
+// PROGRAM is read, file and the path of a program file with two objects, or synthetic and RUNS ACCESSES ARENA STACK SEED as in bank_synthetic_t, whose stream has STREAM_LENGTH instructions.
 // the channels are idle when the window opens. PHASE is the cycle of the first trigger, and a channel with a period of 0 starts in cycle 0. each cell prints its simulated window in cycles, its completed blocks and its lost triggers.
 
-#include "bank.h"
+#include "part.h"
 
 #include <inttypes.h>
 #include <stdio.h>
@@ -51,7 +51,27 @@ static bool next_program(char **line, bank_program_t *out)
 
     if (strncmp(*line, "read ", 5u) == 0) {
         *line += 5;
-        *out = (bank_program_t){ bank_read_loop, BANK_READ_LOOP_LENGTH, 0u };
+        *out = (bank_program_t){ bank_read_loop, BANK_READ_LOOP_LENGTH, 0u, 2u };
+        return true;
+    }
+    if (strncmp(*line, "file ", 5u) == 0) {
+        static bank_recording_t recording;
+        static char loaded[256];
+        const char *problem = "its path is too long", *path = *line + 5;
+        const size_t length = strcspn(path, " ");
+        if (strlen(loaded) != length || strncmp(loaded, path, length) != 0) {
+            if (length < sizeof loaded) {
+                free((void *)recording.program.instr);
+                recording.program.instr = NULL;
+                (void)snprintf(loaded, sizeof loaded, "%.*s", (int)length, path);
+            }
+            if (length >= sizeof loaded || !bank_recording_load(loaded, &recording, &problem) || recording.program.objects != 2u) {
+                fprintf(stderr, "bank_cells: %.*s: %s\n", (int)length, path, problem == NULL ? "it has not two objects" : problem);
+                return false;
+            }
+        }
+        *line += 5u + length;
+        *out = recording.program;
         return true;
     }
     if (strncmp(*line, "synthetic ", 10u) != 0) { return false; }
@@ -63,11 +83,11 @@ static bool next_program(char **line, bank_program_t *out)
     }
     if (memcmp(&want, &made, sizeof want) != 0 && !bank_synthetic(stream, STREAM_LENGTH, &want)) { return false; }
     made = want;
-    *out = (bank_program_t){ stream, STREAM_LENGTH, 0u };
+    *out = (bank_program_t){ stream, STREAM_LENGTH, 0u, 2u };
     return true;
 }
 
-static bool run_cell(char *line)
+static bool run_cell(const bank_part_t *part, char *line)
 {
     bank_program_t program;
     static bank_machine_t machine;
@@ -75,22 +95,23 @@ static bool run_cell(char *line)
     uint64_t blocks = 0u, lost = 0u;
     bank_window_t window;
 
-    if (!next_program(&line, &program) || !next_number(&line, BANK_COUNT, &stack) || !next_number(&line, BANK_COUNT, &buffer) ||
+    if (!next_program(&line, &program) || !next_number(&line, part->banks, &stack) || !next_number(&line, part->banks, &buffer) ||
         !next_number(&line, UINT32_MAX, &iterations) || !next_number(&line, UINT32_MAX, &phase) ||
         !next_number(&line, BANK_RULES, &rules)) {
         return false;
     }
-    bank_open(&machine, rules);
+    bank_open(&machine, part, rules);
     while (next_number(&line, BANK_CHANNELS - 1u, &id)) {
         bank_channel_t channel;
-        uint32_t fifo, words, source, destination, descriptors;
-        if (!next_number(&line, UINT32_MAX, &channel.xacts_per_block) || !next_number(&line, UINT32_MAX, &channel.period_cyc) ||
-            !next_number(&line, UINT8_MAX, &fifo) || !next_number(&line, UINT8_MAX, &words) ||
-            !next_number(&line, BANK_COUNT, &source) || !next_number(&line, BANK_COUNT, &destination) ||
-            !next_number(&line, BANK_COUNT, &descriptors)) {
+        uint32_t width, words, source, destination, descriptors;
+        if (!next_number(&line, UINT32_MAX, &channel.xacts_per_block) || !next_number(&line, UINT32_MAX, &channel.xacts_per_request) ||
+            !next_number(&line, UINT32_MAX, &channel.period_cyc) ||
+            !next_number(&line, 4u, &width) || !next_number(&line, UINT8_MAX, &words) ||
+            !next_number(&line, part->banks, &source) || !next_number(&line, part->banks, &destination) ||
+            !next_number(&line, part->banks, &descriptors)) {
             return false;
         }
-        channel.fifo_xacts = (uint8_t)fifo;
+        channel.width = (uint8_t)width;
         channel.descriptor_words = (uint8_t)words;
         channel.source = (uint8_t)source;
         channel.destination = (uint8_t)destination;
@@ -113,12 +134,13 @@ int main(int argc, char **argv)
     char line[512];
 
     if (argc == 2 && strcmp(argv[1], "--program") == 0) { return print_program(); }
-    if (argc != 1) {
-        fprintf(stderr, "usage: bank_cells [--program]\n");
+    const vb_part_t *part = argc == 2 ? vb_part_named(argv[1]) : NULL;
+    if (part == NULL) {
+        fprintf(stderr, "usage: bank_cells PART | --program, with PART the name of a file under platform/host/parts\n");
         return 2;
     }
     while (fgets(line, sizeof line, stdin) != NULL) {
-        if (!run_cell(line)) {
+        if (!run_cell(&part->bank, line)) {
             fprintf(stderr, "bank_cells: not a cell the model takes: %s", line);
             return 1;
         }

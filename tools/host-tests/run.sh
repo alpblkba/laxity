@@ -106,6 +106,7 @@ python3 tools/host-tests/test_read_cells.py
 python3 tools/host-tests/test_phase_cells.py
 python3 tools/host-tests/test_bank_scenario.py
 python3 tools/host-tests/test_capture_refusal.py
+python3 tools/host-tests/test_parts.py
 # closed_loop.py reads its driver from the default build directory, not from the one above.
 ./tools/laxity-sim/build.sh >/dev/null
 python3 tools/laxity-sim/closed_loop.py

@@ -1,7 +1,8 @@
+// this describes one firmware, the one in firmware/stm32u585, and is not meant to describe another.
 #ifndef LAXITY_SIM_SCENARIOS_H
 #define LAXITY_SIM_SCENARIOS_H
 
-#include "bank.h"
+#include "part.h"
 #include "qos/telemetry.h"
 
 #include <stdbool.h>
@@ -10,9 +11,16 @@
 /* return one static placement table used by the checked-in scenarios. */
 const qos_placement_t *laxity_sim_placements(const char *name, uint8_t *count);
 
+// the part this firmware runs on.
+#define LAXITY_SIM_PART            "stm32u585"
 // GPDMA1 channels 12 to 15, which run the sweeps.
-#define LAXITY_SIM_STRESS_CHANNEL 12u
-#define LAXITY_SIM_CLOCK_HZ       160000000u
+#define LAXITY_SIM_STRESS_CHANNEL  12u
+#define LAXITY_SIM_STRESS_CHANNELS 4u
+#define LAXITY_SIM_CLOCK_HZ        160000000u
+
+// its periodic interrupt, one every millisecond that costs about 235 cycles, read off the capture 20260919T223949Z-stress-fn-c1-v1-s1, whose quiet windows fall into two groups that far apart.
+#define LAXITY_SIM_TICK_PERIOD_CYC 160000u
+#define LAXITY_SIM_TICK_COST_CYC   235u
 
 #define LAXITY_SWEEPS            8u
 #define SWEEP_MAX_POINTS         6u
